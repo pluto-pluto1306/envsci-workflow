@@ -1,0 +1,164 @@
+# fticr_rules.yaml — FT-ICR MS 分子指标与分类规则
+# ============================================================
+# 与 envsci_workflow.modules.fticr 实现保持一致(实现是真理)。
+# Data Analysis Agent 调用 EnvSciPipeline.run_fticr_indices() 时按本规则计算。
+# ============================================================
+
+fticr_version: v1.3.0
+align_with: envsci_workflow.modules.fticr.compute_fticr_pipeline
+align_with_indices_function: envsci_workflow.modules.fticr.compute_molecular_indices
+align_with_van_krevelen: envsci_workflow.modules.fticr.van_krevelen_plot
+
+# 输入要求
+required_tables:
+  fticr_formula:
+    columns_min: [C, H, O]                          # 最小集
+    optional_columns: [N, S, P]
+    intensity_columns_pattern: "<SampleID>"          # 每个 SampleID 是一列,数值为相对强度或 abs intensity
+    notes: |
+      auto_compare 不直接处理 FT-ICR 矩阵 — 分子级指标在 modules.fticr 中算,
+      sample 级聚合 (如 weighted mean H/C) 通过 compute_fticr_pipeline 输出 sample_summary。
+
+  metadata:
+    columns_min: [SampleID]
+    notes: SampleID 必须与 fticr_formula 的 intensity 列名完全相同
+
+# 计算公式
+formulas:
+  H_C:
+    expression: "H_C = H / C"
+    function: envsci_workflow.modules.fticr.compute_molecular_indices
+
+  O_C:
+    expression: "O_C = O / C"
+    function: envsci_workflow.modules.fticr.compute_molecular_indices
+
+  DBE:
+    expression: "DBE = 1 + (2C - H + N + P) / 2"
+    function: envsci_workflow.modules.fticr.compute_molecular_indices
+    notes: "S, halogen 不计入 DBE"
+
+  AImod:
+    expression: "AImod = (1 + C - 0.5×O - S - 0.5×(H + N + P)) / (C - 0.5×O - S - N - P)"
+    function: envsci_workflow.modules.fticr.compute_molecular_indices
+    notes: |
+      Koch & Dittmar (2006, 2016 erratum). 分母 ≤0 时置 NaN。
+      AImod ≥0.50 → aromatic;AImod ≥0.67 → condensed aromatic。
+
+  NOSC:
+    expression: "NOSC = 4 - (4C + H - 3N - 2O - 2S) / C"
+    function: envsci_workflow.modules.fticr.compute_molecular_indices
+    notes: LaRowe & Van Cappellen (2011)
+
+# Van Krevelen 化合物分类(基于 H/C, O/C)
+# Reference: Kim et al. (2003), Tfaily et al. (2017), Mosher et al. (2015)
+vk_classes:
+  lipid:
+    H_C: [1.5, 2.5]
+    O_C: [0.0, 0.3]
+    color: "#C9E0B8"                # plot_style.yaml 的 hue2 (浅绿)
+  protein:
+    H_C: [1.5, 2.2]
+    O_C: [0.3, 0.67]
+    extra_filter: "N >= 1"
+    color: "#F3D3A5"                # hue3 (浅橙)
+  carbohydrate:
+    H_C: [1.5, 2.4]
+    O_C: [0.67, 1.2]
+    color: "#D8CBDD"                # hue4 (浅紫)
+  unsaturated_HC:
+    H_C: [0.7, 1.5]
+    O_C: [0.0, 0.1]
+    color: "#C0D4E0"                # hue1 (浅蓝)
+  lignin_CRAM:
+    H_C: [0.7, 1.5]
+    O_C: [0.1, 0.67]
+    color: "#A6B89F"
+  tannin:
+    H_C: [0.5, 1.5]
+    O_C: [0.67, 1.2]
+    color: "#7E8E84"
+  condensed_aromatic:
+    H_C: [0.2, 0.7]
+    O_C: [0.0, 0.67]
+    AImod_min: 0.67
+    color: "#5A6E5C"
+  other:
+    H_C: [0.0, 3.0]
+    O_C: [0.0, 1.5]
+    color: "#BFBFBF"
+
+# Van Krevelen 区域(高级分组,可选启用)
+# 来源:Smith2024 ES&T proposal(若 lit_proposal_1 接受则启用 island_of_stability)
+regions:
+  aliphatic_band:
+    H_C_range: [1.5, 2.5]
+    O_C_range: [0.0, 1.0]
+    color: "#C9E0B8"
+  aromatic_band:
+    AImod_min: 0.5
+    AImod_max: 0.67
+    color: "#F3D3A5"
+  condensed_aromatic_core:
+    AImod_min: 0.67
+    color: "#5A6E5C"
+
+# 候选区域(默认 disabled,需通过 workflow_changelog 升级才能启用)
+candidate_regions:
+  island_of_stability:
+    enabled: false
+    DBE_range: [8, 12]
+    AImod_range: [0.50, 0.67]
+    color: "#A03A2C"
+    proposal_origin: smith2024 (workflow_update_proposal #1)
+    notes: "QA Agent 看到 enabled=true 但 plot 未渲染时标 critical;反之亦然。"
+
+# 化合物类别(CHO/CHON/CHOS/CHONS 按元素组成)
+heteroatom_classes:
+  CHO:    {C: ">0", H: ">0", O: ">0", N: 0,    S: 0,    P: 0}
+  CHON:   {C: ">0", H: ">0", O: ">0", N: ">0", S: 0,    P: 0}
+  CHOS:   {C: ">0", H: ">0", O: ">0", N: 0,    S: ">0", P: 0}
+  CHONS:  {C: ">0", H: ">0", O: ">0", N: ">0", S: ">0", P: 0}
+  CHOP:   {C: ">0", H: ">0", O: ">0", N: 0,    S: 0,    P: ">0"}
+
+# 样本级汇总(weighted mean by intensity)
+sample_level_summary:
+  weighted_metrics: [H_C, O_C, DBE, AImod, NOSC]
+  weighting: relative_intensity_per_sample
+  output_table: 11b_fticr_sample_summary.csv
+  output_columns: [SampleID, n_formulas, mean_H_C_w, mean_O_C_w, mean_DBE_w, mean_AImod_w, mean_NOSC_w, rel_abun_CHO, rel_abun_CHON, rel_abun_CHOS, rel_abun_CHONS, rel_abun_aromatic, rel_abun_condensed_aromatic]
+
+# 标准化(用于多变量)
+matrix_for_multivariate:
+  source: fticr_formula intensity columns × Sample
+  transformations_supported: [hellinger, log1p, presence_absence, z_score]
+  default: hellinger
+  rationale: "组成型数据 (intensity 比例),Hellinger 已在 PCA + PERMANOVA 文献中默认采用"
+  align_with: envsci_workflow.multivariate.distance.compute_distance_matrix(transform="hellinger")
+
+# 阈值与 QC
+qc:
+  min_C: 1
+  max_C: 100
+  max_H_C: 2.5
+  max_O_C: 1.5
+  remove_isotopologues: true     # 13C-isotope 假分子
+  m_z_tolerance_ppm: 0.5
+  min_intensity_per_sample_norm: 1e-6   # 相对强度过低视为 0
+
+# Reporting
+reporting:
+  unit_intensity: "relative intensity (a.u.)"
+  precision_HC: 3
+  precision_OC: 3
+  precision_DBE: 1
+  precision_AImod: 3
+  precision_NOSC: 3
+  precision_relabun: 1     # 百分比保留 1 位
+
+# 文献基础
+literature_basis:
+  AImod: [KochDittmar2006, KochDittmar2016erratum]
+  NOSC: [LaRoweVanCappellen2011]
+  vk_classes: [Kim2003, Tfaily2017, Mosher2015]
+  hellinger_for_compositional: [Legendre2001]

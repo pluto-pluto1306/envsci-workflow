@@ -1,0 +1,146 @@
+# dom_optics_rules.yaml — DOM 光学/荧光/PARAFAC 计算规则
+# ============================================================
+# 与 envsci_workflow.modules.dom 的实现保持一致(实现是真理)。
+# Data Analysis Agent 调用 EnvSciPipeline.run_dom_indices() 时按本规则计算。
+# Reporting Agent 在 Methods 段引用本规则名称与公式来源。
+# ============================================================
+
+dom_optics_version: v1.3.0
+align_with: envsci_workflow.modules.dom.compute_dom_indices
+
+# 需要的输入表
+required_tables:
+  dom_optics:
+    columns_min: [SampleID, A254, A350]   # 其余波长列名见 wavelengths
+    optional_columns: [A270, A280, A300, A365, A400, A436, A465, A532, A550, A600, A700]
+  parafac_components:
+    columns_min: [SampleID, FmaxC1, FmaxC2, FmaxC3, FmaxC4]   # 至少 1 个组分
+    notes: 列名可拓展到 FmaxC5..FmaxCn,模块自动求和到 SumFmax
+  dissolved_pool:
+    columns_min: [SampleID, DOC]
+    used_for: SUVA254 计算时归一化吸光度
+
+# 路径长度(吸收测定的 cuvette,单位 m;默认 0.01 = 1 cm)
+path_length_m: 0.01
+
+# 关键波长定义(nm)
+wavelengths:
+  uv254: 254
+  a350:  350
+  e2:    250        # E2/E3 的 250 nm
+  e3:    365        # E2/E3 的 365 nm
+  s_short_window: [275, 295]
+  s_long_window:  [350, 400]
+  fi_excitation:  370
+  fi_emission_pair: [450, 500]
+  hix_excitation: 254
+  hix_em_low:  [300, 345]
+  hix_em_high: [435, 480]
+  bix_excitation: 310
+  bix_em_pair: [380, 430]
+
+# 公式(用于 Reporting Agent 写 Methods 段)
+formulas:
+  SUVA254:
+    expression: "SUVA254 = A254 / (DOC × L)"
+    unit: "L mg-C⁻¹ m⁻¹"
+    note: "L 为 cuvette 路径长度 (m);DOC 单位 mg-C L⁻¹"
+    function: envsci_workflow.modules.dom.compute_absorbance_indices
+
+  a350:
+    expression: "a350 = 2.303 × A350 / L"
+    unit: "m⁻¹"
+    function: envsci_workflow.modules.dom.compute_absorbance_indices
+
+  E2_E3:
+    expression: "E2/E3 = A250 / A365"
+    unit: ""
+    function: envsci_workflow.modules.dom.compute_absorbance_indices
+
+  SR:
+    expression: "SR = S(275-295) / S(350-400);其中 S(λ1-λ2) 为 a(λ) 在 λ1-λ2 区间对 ln(a) 的负斜率"
+    unit: ""
+    function: envsci_workflow.modules.dom.compute_absorbance_indices
+    notes: "采用 Napierian 吸收系数 a(λ);拟合方法为线性回归 (scipy.stats.linregress)"
+
+  FI:
+    expression: "FI = F(Ex=370, Em=450) / F(Ex=370, Em=500)"
+    unit: ""
+    function: envsci_workflow.modules.dom.compute_fluorescence_indices
+
+  HIX:
+    expression: "HIX = ∫F(Ex=254, Em=435-480) / ∫F(Ex=254, Em=300-345)"
+    unit: ""
+    function: envsci_workflow.modules.dom.compute_fluorescence_indices
+
+  BIX:
+    expression: "BIX = F(Ex=310, Em=380) / F(Ex=310, Em=430)"
+    unit: ""
+    function: envsci_workflow.modules.dom.compute_fluorescence_indices
+
+  SumFmax:
+    expression: "SumFmax = ΣᵢFmaxCᵢ"
+    unit: "R.U."
+    function: envsci_workflow.modules.dom.compute_dom_indices
+    component_columns_pattern: "FmaxC*"
+
+  Cn_relative_contribution:
+    expression: "Cn% = FmaxCn / SumFmax × 100"
+    unit: "%"
+    function: envsci_workflow.modules.dom.compute_dom_indices
+
+# QC 阈值 / 异常值检测
+qc:
+  SUVA254_iron_correction_warn_at_TFe_mg_L: 0.5     # Fe 干扰 SUVA,>0.5 mg L⁻¹ 警告
+  SUVA254_max_plausible: 6.0                         # >6 大概率异常
+  E2_E3_min_plausible: 1.0
+  E2_E3_max_plausible: 20.0
+  SR_min_plausible: 0.3
+  SR_max_plausible: 4.0
+  FI_min_plausible: 1.0
+  FI_max_plausible: 2.5
+  HIX_min_plausible: 0.0
+  HIX_max_plausible: 30.0
+  BIX_min_plausible: 0.2
+  BIX_max_plausible: 1.5
+
+# 单位与精度参考(覆盖 variable_dictionary.yaml 同字段时,以本文件为准 — 仅在 DOM 上下文)
+reporting:
+  SUVA254: { unit: "L mg-C⁻¹ m⁻¹", precision: 2 }
+  a350:    { unit: "m⁻¹", precision: 2 }
+  E2_E3:   { unit: "", precision: 2 }
+  SR:      { unit: "", precision: 2 }
+  FI:      { unit: "", precision: 2 }
+  HIX:     { unit: "", precision: 2 }
+  BIX:     { unit: "", precision: 2 }
+  FmaxCn:  { unit: "R.U.", precision: 2 }
+  SumFmax: { unit: "R.U.", precision: 2 }
+
+# 解读语境(Reporting Agent 在 §"模块专项" 借用,但**不**做机制断言)
+interpretation_hints:
+  SUVA254:
+    high_value_typically_means: "DOM 芳香性偏高(≥4 时通常含较多疏水酸/腐殖)"
+    typical_range: "0–6 L mg-C⁻¹ m⁻¹"
+  E2_E3:
+    high_value_typically_means: "DOM 分子量偏低 / 富羧基"
+  SR:
+    high_value_typically_means: "DOM 分子量偏低"
+  FI:
+    interpretation: "≈1.4 偏陆源,≈1.9 偏微生物源"
+  HIX:
+    interpretation: "高值表明腐殖化程度高"
+  BIX:
+    interpretation: "≥1 表明近期生物源主导"
+  notes: |
+    Reporting Agent 只能在 §模块专项 中**引用**本字段作为"指标含义"参考脚注;
+    **不能**直接用作"我们的样品因 X 机制导致 SUVA254 升高" — 那是 Discussion。
+
+# 文献参考骨架(用 short_id 链回 literature_card_*.md)
+literature_basis:
+  SUVA254: [Weishaar2003]
+  SR: [Helms2008]
+  FI: [McKnight2001]
+  HIX: [Zsolnay1999, Ohno2002]
+  BIX: [Huguet2009]
+  PARAFAC: [Murphy2013, Bro1997]
+  notes: 这些 short_id 必须能在 literature_method_bank.md 中找到对应词条

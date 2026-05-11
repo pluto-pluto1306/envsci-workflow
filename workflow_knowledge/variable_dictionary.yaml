@@ -1,0 +1,337 @@
+# variable_dictionary.yaml — envsci_workflow 跨表变量字典
+# ============================================================
+# 本文件定义所有 Agent 可识别的变量(列名)、其单位、数值精度、
+# 异常值检测阈值(CV%)、所属仪器、必备表与允许的别名。
+#
+# 使用者:
+# - Data Analysis Agent: 别名映射、CV 阈值、单位
+# - Results QA Agent: 数值精度核查、变量正式名
+# - Reporting Agent: figure caption / methods / results 中的正式名+单位
+# - Literature-to-Workflow Agent: 文献抽取时变量术语对齐
+#
+# 修改本文件必须经过 workflow_changelog.md 升级版本号
+# ============================================================
+
+dictionary_version: v1.3.0
+
+# 任意 Agent 自查 SampleID 时的统一处理
+sample_id:
+  column_name: SampleID
+  type: string
+  required_in_all_tables: true
+  trim_whitespace: true
+  case_sensitive: true
+  duplicate_policy: error
+
+# 必备表(模块开启时必须存在的原始表)
+required_files:
+  metadata: metadata.csv
+  basic_soil: basic_soil.csv
+  dissolved_pool: dissolved_pool.csv
+  dom_optics: dom_optics.csv
+  parafac_components: parafac_components.csv
+  fticr_formula: fticr_formula.csv
+  bpca_black_carbon: bpca_black_carbon.csv
+  microbiome_otu: otu_table.csv
+  microbiome_taxa: taxonomy.csv
+
+# CV 默认阈值(%);超过即在 replicate_qc.csv 中标 outlier
+cv_threshold_default: 25
+# 变量级覆盖 cv_threshold_default
+cv_threshold_overrides:
+  DBC: 25
+  BC: 25
+  SUVA254: 15
+  HIX: 15
+  FmaxC1: 20
+  FmaxC2: 20
+  FmaxC3: 20
+  FmaxC4: 20
+
+# 变量目录(按模块分组)
+variables:
+
+  # ----------- metadata 通用字段 -----------
+  Treatment:
+    formal_name_en: Treatment
+    formal_name_zh: 处理
+    unit: ""
+    type: categorical
+    table: metadata
+    required: true
+    aliases: [treat, group, Group]
+
+  replicate_id:
+    formal_name_en: Replicate ID
+    formal_name_zh: 平行样编号
+    unit: ""
+    type: categorical
+    table: metadata
+    aliases: [rep, Replicate, repID]
+
+  sampling_time:
+    formal_name_en: Sampling time
+    formal_name_zh: 取样时间
+    unit: ""
+    type: categorical
+    table: metadata
+    aliases: [time, Time, T]
+
+  # ----------- soil 基础 -----------
+  pH:
+    formal_name_en: pH
+    formal_name_zh: pH
+    unit: ""
+    type: numeric
+    table: basic_soil
+    precision: 2
+    instrument: pH meter
+    aliases: [pH_H2O, pH_KCl]
+
+  EC:
+    formal_name_en: Electrical conductivity
+    formal_name_zh: 电导率
+    unit: μS cm⁻¹
+    type: numeric
+    table: basic_soil
+    precision: 1
+    aliases: [EC_uS_cm, conductivity]
+
+  TC:
+    formal_name_en: Total carbon
+    formal_name_zh: 总碳
+    unit: g kg⁻¹
+    type: numeric
+    table: basic_soil
+    precision: 2
+    instrument: Vario MAX CN
+    aliases: [TC_g_kg, total_C]
+
+  TN:
+    formal_name_en: Total nitrogen
+    formal_name_zh: 总氮
+    unit: g kg⁻¹
+    type: numeric
+    table: basic_soil
+    precision: 2
+    instrument: Vario MAX CN
+    aliases: [TN_g_kg, total_N]
+
+  SOC:
+    formal_name_en: Soil organic carbon
+    formal_name_zh: 土壤有机碳
+    unit: g kg⁻¹
+    type: numeric
+    table: basic_soil
+    precision: 2
+    aliases: [TOC, OrganicC]
+
+  # ----------- dissolved pool -----------
+  DOC:
+    formal_name_en: Dissolved organic carbon
+    formal_name_zh: 溶解性有机碳
+    unit: mg L⁻¹
+    type: numeric
+    table: dissolved_pool
+    precision: 1
+    instrument: Shimadzu TOC-L
+    aliases: [DOC_mg_L, DOC_C]
+
+  TDN:
+    formal_name_en: Total dissolved nitrogen
+    formal_name_zh: 溶解性总氮
+    unit: mg L⁻¹
+    type: numeric
+    table: dissolved_pool
+    precision: 2
+    instrument: Shimadzu TOC-L (TN module)
+    aliases: [TDN_mg_L]
+
+  # ----------- DOM optics -----------
+  UV254:
+    formal_name_en: UV absorbance at 254 nm
+    formal_name_zh: 254 nm 吸光度
+    unit: a.u.
+    type: numeric
+    table: dom_optics
+    precision: 4
+    instrument: Shimadzu UV-2700
+    aliases: [A254, Abs254]
+
+  SUVA254:
+    formal_name_en: SUVA254
+    formal_name_zh: SUVA254
+    unit: L mg-C⁻¹ m⁻¹
+    type: numeric
+    table: dom_optics
+    derived_in_module: dom_optics
+    precision: 2
+    aliases: [suva, SUVA]
+
+  a350:
+    formal_name_en: Napierian absorption coefficient at 350 nm
+    formal_name_zh: 350 nm Napierian 吸收系数
+    unit: m⁻¹
+    type: numeric
+    table: dom_optics
+    derived_in_module: dom_optics
+    precision: 2
+    aliases: [a_350]
+
+  E2_E3:
+    formal_name_en: E2/E3 ratio (250/365 nm)
+    formal_name_zh: E2/E3 比值
+    unit: ""
+    type: numeric
+    table: dom_optics
+    derived_in_module: dom_optics
+    precision: 2
+    aliases: [E2E3, E2_to_E3]
+
+  SR:
+    formal_name_en: Spectral slope ratio S275-295/S350-400
+    formal_name_zh: 光谱斜率比
+    unit: ""
+    type: numeric
+    table: dom_optics
+    derived_in_module: dom_optics
+    precision: 2
+
+  FI:
+    formal_name_en: Fluorescence index (Em450/Em500 at Ex370)
+    formal_name_zh: 荧光指数
+    unit: ""
+    type: numeric
+    table: dom_optics
+    derived_in_module: dom_optics
+    precision: 2
+
+  HIX:
+    formal_name_en: Humification index
+    formal_name_zh: 腐殖化指数
+    unit: ""
+    type: numeric
+    table: dom_optics
+    derived_in_module: dom_optics
+    precision: 2
+
+  BIX:
+    formal_name_en: Biological index
+    formal_name_zh: 生物指数
+    unit: ""
+    type: numeric
+    table: dom_optics
+    derived_in_module: dom_optics
+    precision: 2
+
+  # ----------- PARAFAC -----------
+  FmaxC1:
+    formal_name_en: Fmax of PARAFAC component 1
+    formal_name_zh: PARAFAC 组分 1 最大荧光强度
+    unit: R.U.
+    type: numeric
+    table: parafac_components
+    precision: 2
+    aliases: [C1_Fmax, Fmax_C1]
+  FmaxC2: { formal_name_en: Fmax of PARAFAC component 2, formal_name_zh: PARAFAC 组分 2 最大荧光强度, unit: R.U., type: numeric, table: parafac_components, precision: 2, aliases: [C2_Fmax, Fmax_C2] }
+  FmaxC3: { formal_name_en: Fmax of PARAFAC component 3, formal_name_zh: PARAFAC 组分 3 最大荧光强度, unit: R.U., type: numeric, table: parafac_components, precision: 2, aliases: [C3_Fmax, Fmax_C3] }
+  FmaxC4: { formal_name_en: Fmax of PARAFAC component 4, formal_name_zh: PARAFAC 组分 4 最大荧光强度, unit: R.U., type: numeric, table: parafac_components, precision: 2, aliases: [C4_Fmax, Fmax_C4] }
+  SumFmax:
+    formal_name_en: Sum of PARAFAC Fmax (ΣFmax)
+    formal_name_zh: PARAFAC 组分总和
+    unit: R.U.
+    type: numeric
+    table: parafac_components
+    derived_in_module: dom_optics
+    precision: 2
+
+  # ----------- FT-ICR MS -----------
+  C: {formal_name_en: Carbon atom count,  formal_name_zh: 碳原子数, type: numeric, table: fticr_formula, precision: 0}
+  H: {formal_name_en: Hydrogen atom count, formal_name_zh: 氢原子数, type: numeric, table: fticr_formula, precision: 0}
+  O: {formal_name_en: Oxygen atom count, formal_name_zh: 氧原子数, type: numeric, table: fticr_formula, precision: 0}
+  N: {formal_name_en: Nitrogen atom count, formal_name_zh: 氮原子数, type: numeric, table: fticr_formula, precision: 0}
+  S: {formal_name_en: Sulfur atom count, formal_name_zh: 硫原子数, type: numeric, table: fticr_formula, precision: 0}
+  P: {formal_name_en: Phosphorus atom count, formal_name_zh: 磷原子数, type: numeric, table: fticr_formula, precision: 0}
+
+  H_C:
+    formal_name_en: H/C ratio
+    formal_name_zh: 氢碳比
+    type: numeric
+    derived_in_module: fticr
+    precision: 3
+  O_C:
+    formal_name_en: O/C ratio
+    formal_name_zh: 氧碳比
+    type: numeric
+    derived_in_module: fticr
+    precision: 3
+  DBE:
+    formal_name_en: Double bond equivalents
+    formal_name_zh: 双键当量
+    type: numeric
+    derived_in_module: fticr
+    precision: 1
+  AImod:
+    formal_name_en: Modified aromaticity index
+    formal_name_zh: 修正芳香性指数
+    type: numeric
+    derived_in_module: fticr
+    precision: 3
+  NOSC:
+    formal_name_en: Nominal oxidation state of carbon
+    formal_name_zh: 名义碳氧化态
+    type: numeric
+    derived_in_module: fticr
+    precision: 3
+  VK_class:
+    formal_name_en: Van Krevelen compound class
+    formal_name_zh: Van Krevelen 化合物类别
+    type: categorical
+    derived_in_module: fticr
+    allowed_values: [lipid, lignin_CRAM, condensed_aromatic, tannin, carbohydrate, protein, unsaturated_HC, other]
+
+  # ----------- BC / DBC -----------
+  B3CA: {formal_name_en: B3CA, formal_name_zh: 苯三羧酸, unit: μmol L⁻¹, type: numeric, table: bpca_black_carbon, precision: 2, aliases: [B3, B3CA_uM]}
+  B4CA: {formal_name_en: B4CA, formal_name_zh: 苯四羧酸, unit: μmol L⁻¹, type: numeric, table: bpca_black_carbon, precision: 2, aliases: [B4, B4CA_uM]}
+  B5CA: {formal_name_en: B5CA, formal_name_zh: 苯五羧酸, unit: μmol L⁻¹, type: numeric, table: bpca_black_carbon, precision: 2, aliases: [B5, B5CA_uM]}
+  B6CA: {formal_name_en: B6CA, formal_name_zh: 苯六羧酸, unit: μmol L⁻¹, type: numeric, table: bpca_black_carbon, precision: 2, aliases: [B6, B6CA_uM]}
+  BC:
+    formal_name_en: Black carbon (BPCA-derived)
+    formal_name_zh: 黑碳
+    unit: mg-C g⁻¹
+    type: numeric
+    table: bpca_black_carbon
+    derived_in_module: bc_dbc
+    precision: 2
+    aliases: [BC_mg_g, BC_mgC_g, BC_soil]
+  DBC:
+    formal_name_en: Dissolved black carbon
+    formal_name_zh: 溶解黑碳
+    unit: mg-C L⁻¹
+    type: numeric
+    table: bpca_black_carbon
+    derived_in_module: bc_dbc
+    precision: 2
+    aliases: [DBC_mgL, DBC_mgC_L, DBC_dissolved]
+  BC_SOC: {formal_name_en: BC/SOC, formal_name_zh: BC/SOC, type: numeric, derived_in_module: bc_dbc, precision: 3}
+  DBC_DOC: {formal_name_en: DBC/DOC, formal_name_zh: DBC/DOC, type: numeric, derived_in_module: bc_dbc, precision: 3}
+  DBC_BC: {formal_name_en: DBC/BC, formal_name_zh: DBC/BC, type: numeric, derived_in_module: bc_dbc, precision: 3}
+  DBC_SOC: {formal_name_en: DBC/SOC, formal_name_zh: DBC/SOC, type: numeric, derived_in_module: bc_dbc, precision: 3}
+  B6CA_B5CA: {formal_name_en: B6CA/B5CA, formal_name_zh: B6CA/B5CA, type: numeric, derived_in_module: bc_dbc, precision: 3}
+
+# 别名解析顺序(Agent 在加载数据时按此顺序匹配)
+alias_resolution_order:
+  - exact_match            # 直接列名相同
+  - case_insensitive_match
+  - aliases_field          # 上方 aliases 列表
+  - underscore_dash_swap   # SUVA254 ↔ SUVA-254
+  - case_normalized_aliases
+
+# 缺失值符号(读取时归一化为 NaN)
+na_values: ["", "NA", "n.d.", "N.D.", "nd", "ND", "—", "-", "null", "NULL"]
+
+# Reporting 用变量正式表达
+reporting_format:
+  default_unit_separator: " "
+  use_subscript_in_unit: true     # mg L^-1 渲染为 mg L⁻¹
+  use_thin_space_before_unit: true

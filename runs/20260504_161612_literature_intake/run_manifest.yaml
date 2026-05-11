@@ -1,0 +1,76 @@
+---
+run_id: 20260504_161612_literature_intake
+created_at: 2026-05-04T16:16:12+08:00
+created_by: orchestrator
+workflow_version: v1.3.0
+task_type: lit_extract
+project_config_path: null
+project_config_sha256: null
+
+knowledge_hashes:
+  variable_dictionary.yaml: 96ef62cf52ed4593f37ddd787dc92b95a3e7f035c8db83c3d1b3b32fcb76e3de
+  statistical_decision_tree.yaml: 13b5e42157524419ab20bea0267dd194195c15512e3f6ce5e6e84f2a21fcd6ad
+  dom_optics_rules.yaml: 0aa1a57824caf334edb20ff29f88de1d41dd59aeec1dc7ab2f9d01ef6991070a
+  fticr_rules.yaml: e3cdd3b432e80ed0c1c746f30b6afac7a7111e904af033bf9434f77306b0af32
+  bpca_black_carbon_rules.yaml: 9d62de7904f3915a673857e38c00a828a21ab9b7bab1e42d3ed67e889ff76fcc
+  plot_style.yaml: 5358a357f7d4814f16d64694c0931446e345eb364d4ff1371955ed30697b6c99
+  manuscript_style.md: 564bfef2938916a1d939830f7249e16805faabae95088c774f568ee0c0f9d632
+  literature_method_bank.md: 2cf4a7e1c2f847c1bbb425719deda482f76f843970f8981242e4b30fef74c781
+
+agents_invoked:
+  - type: literature_to_workflow
+    batch: 1
+    papers: [li2022, cai0000, du2023a, du2023b, du2024]
+    status: completed
+    output_files:
+      - literature_card_li2022.md
+      - literature_card_cai0000.md
+      - literature_card_du2023a.md
+      - literature_card_du2023b.md
+      - literature_card_du2024.md
+  - type: literature_to_workflow
+    batch: 2
+    papers: [chen2022, zhang2023b, zhang2025, yin2024, biwei0000]
+    status: completed
+  - type: literature_to_workflow
+    batch: 3
+    papers: [yang2022, yang2023, xiao2025, zhao2024, zhang2024a]
+    status: completed
+  - type: literature_to_workflow
+    batch: 4
+    papers: [mo2022a, mo2022b, mo2023, wang2024a, wang2024b]
+    status: completed
+  - type: literature_to_workflow
+    batch: 5
+    papers: [niu2022, xu2024a, xu2024b, xu2024c, xu2024d]
+    status: completed
+  - type: literature_to_workflow
+    batch: 6
+    papers: [ye2020, ye2022, yin2023, zhang2021, zhang2023a]
+    status: completed
+  - type: literature_to_workflow
+    batch: 7
+    papers: [sun2022, sun2024, wang2022, zhang2024b, zhang2024c]
+    status: completed
+  - type: literature_to_workflow
+    batch: 8
+    papers: [aftab2024, zhou2024]
+    status: completed
+
+  - type: literature_to_workflow
+    batch: 9
+    papers:
+      new_theses: [lihuishan2022, dengguisen2024, raozuomin2024, wujiaqi2021, shenxinyue2026]
+      thesis_supplements: [zhangqiang2024_phd, yingege2025_phd, sunguodong2022_msc, zhangziting2020_msc, zhangpeng2021_msc, liuyuhui2021_msc, chenguoping2025_msc, tianzhouyang2024_msc]
+    status: completed
+    note: "14 thesis PDFs → 13 unique (1 duplicate: 田周炀 ×2). 5 new topics, 8 supplements to existing journal cards."
+
+lit_proposal_decision: pending_review
+low_power: false
+warnings:
+  - "Batch 2-8 cards generated with reduced detail compared to Batch 1; may need later enrichment"
+  - "4 xu2024 meta-analysis papers share common methodology; cards are concise"
+  - "biwei0000 (228p thesis) extracted from Abstract+TOC only; full thesis extraction recommended for detail"
+  - "Batch 9 thesis supplements are brief_only; full extraction of thesis-exclusive content not done"
+  - "田周炀 thesis has 2 versions (different SHA256) in source folder"
+errors: []

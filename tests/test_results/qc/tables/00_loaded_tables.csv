@@ -1,0 +1,7 @@
+﻿table,n_rows,n_cols,columns,file
+basic_soil,9,6,"SampleID, pH, EC, TC, TN, SOC",basic_soil.csv
+bpca_black_carbon,9,5,"SampleID, B3CA, B4CA, B5CA, B6CA",bpca_black_carbon.csv
+dissolved_pool,9,3,"SampleID, DOC, TDN",dissolved_pool.csv
+dom_optics,9,9,"SampleID, UV254, SUVA254, a350, E2_E3, SR, FI, HIX, BIX",dom_optics.csv
+metadata,9,3,"SampleID, Treatment, replicate_id",metadata.csv
+parafac_components,9,5,"SampleID, FmaxC1, FmaxC2, FmaxC3, FmaxC4",parafac_components.csv

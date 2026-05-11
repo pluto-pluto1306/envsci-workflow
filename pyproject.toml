@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "envsci_workflow"
+version = "0.1.0"
+description = "Standardized analysis workflow for soil / sediment / DOM / BC-DBC / microbiome data"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "envsci_workflow" }]
+license = { text = "MIT" }
+keywords = ["environmental science", "soil", "DOM", "FT-ICR", "BC", "DBC"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering",
+]
+
+dependencies = [
+    "pandas>=1.5",
+    "numpy>=1.23",
+    "scipy>=1.10",
+    "statsmodels>=0.14",
+    "scikit-learn>=1.2",
+    "matplotlib>=3.6",
+    "seaborn>=0.12",
+    "openpyxl>=3.1",
+    "pingouin>=0.5",
+]
+
+[project.optional-dependencies]
+ml  = ["shap>=0.42"]
+bio = ["scikit-bio>=0.5.8"]
+dev = ["pytest>=7.0", "pytest-cov"]
+
+[project.scripts]
+envsci-run = "envsci_workflow.pipeline:cli"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["envsci_workflow*"]

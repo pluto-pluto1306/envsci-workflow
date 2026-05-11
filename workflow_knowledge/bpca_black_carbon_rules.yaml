@@ -1,0 +1,121 @@
+# bpca_black_carbon_rules.yaml — BPCA / BC / DBC 计算规则
+# ============================================================
+# 与 envsci_workflow.modules.bc_dbc 实现保持一致(实现是真理)。
+# Data Analysis Agent 调用 EnvSciPipeline.run_bc_dbc_indices() 时按本规则计算。
+# ============================================================
+
+bc_dbc_version: v1.3.0
+align_with: envsci_workflow.modules.bc_dbc.compute_bc_dbc_pipeline
+align_with_normalize_columns: envsci_workflow.modules.bc_dbc.normalize_bpca_columns
+align_with_bpca_to_bc: envsci_workflow.modules.bc_dbc.compute_bpca_to_bc
+
+# 输入要求
+required_tables:
+  bpca_black_carbon:
+    columns_min: [SampleID]
+    one_of_groups_required:
+      group_for_BC:
+        - {requires: [B6CA, B5CA], optional: [B4CA, B3CA]}    # 至少 B6 + B5 才能算 BC (土壤)
+      group_for_DBC:
+        - {requires: [B6CA, B5CA], optional: [B4CA, B3CA]}    # 同上,但来自溶解相
+    notes: |
+      BPCA 列以 μmol L⁻¹(溶解)或 μmol g⁻¹ soil(土壤)为单位;
+      Agent 在调用前会通过 normalize_bpca_columns 把别名归一(B6/B6CA_uM → B6CA)。
+
+  basic_soil:
+    columns_min: [SampleID, SOC]
+    used_for: BC/SOC, DBC/SOC
+
+  dissolved_pool:
+    columns_min: [SampleID, DOC]
+    used_for: DBC/DOC
+
+# BPCA → BC/DBC 转换公式
+# Reference: Glaser et al. (1998), Brodowski et al. (2005), Dittmar (2008), Wagner et al. (2017)
+formulas:
+  BC_from_BPCA:
+    expression: "BC (mg-C g⁻¹ soil) = (Σ B3-6) × MW × 11/6 × C_per_BPCA / sample_mass"
+    function: envsci_workflow.modules.bc_dbc.compute_bpca_to_bc
+    constant_set: glaser1998     # 也接受 wagner2017,见下
+    notes: |
+      Glaser 经验式:11/6 转换源于多环芳烃 → BPCA 的 C 损失估计;
+      Wagner et al. 2017 提出的回归式更适合溶解相 (DBC),已在实现中按 dissolved/solid 分流。
+
+  DBC_from_BPCA_dissolved:
+    expression: "DBC (mg-C L⁻¹) = a × Σ(B5+B6) + b   (Wagner 2017)"
+    function: envsci_workflow.modules.bc_dbc.compute_bpca_to_bc
+    constant_set: wagner2017
+    parameters:
+      a: 0.0891
+      b: 0.0
+    notes: 仅采用 B5+B6 作为骨架等价指标(更稳健的溶解黑碳估计)
+
+# 派生比值
+ratios:
+  BC_SOC:
+    expression: "BC / SOC × 1000"
+    unit: "‰ or g BC kg⁻¹ SOC (按本流程为无量纲比 × 1000)"
+    function: envsci_workflow.modules.bc_dbc.compute_bc_dbc_pipeline
+
+  DBC_DOC:
+    expression: "DBC / DOC × 1000"
+    unit: "‰"
+    function: envsci_workflow.modules.bc_dbc.compute_bc_dbc_pipeline
+
+  DBC_BC:
+    expression: "DBC / BC"
+    unit: ""
+    notes: 同时存在 BC 与 DBC 时才计算
+
+  DBC_SOC:
+    expression: "DBC / SOC × 1000"
+    unit: "‰"
+
+  B6CA_B5CA:
+    expression: "B6CA / B5CA"
+    unit: ""
+    interpretation: "高 B6/B5 表明 BC 缩聚程度更高,芳香性更强"
+
+# 解读语境(供 Reporting 在 §模块专项 引用,不允许做机制断言)
+interpretation_hints:
+  BC_SOC:
+    typical_range: "0.001-0.1 in soils;高于 0.1 提示明显黑碳输入"
+  DBC_DOC:
+    typical_range: "0.001-0.05 in surface waters"
+  DBC_BC:
+    interpretation: "反映固相黑碳到溶解黑碳的迁移强度"
+  B6CA_B5CA:
+    interpretation: "缩聚程度指示;>1 → 高度缩聚"
+
+# QC
+qc:
+  BPCA_min_quantifiable_uM: 0.1
+  bpca_recovery_warn_below: 0.5         # 推断的 spike recovery <50%
+  BC_max_plausible_mg_g: 50              # >50 异常,可能是单位错误
+  DBC_max_plausible_mgL: 5
+  DBC_BC_max_plausible: 1.0              # >1 极少,通常错误
+
+  # CV 阈值会被 variable_dictionary.yaml 覆盖
+
+# 单位/精度(优先于 variable_dictionary)
+reporting:
+  BC: { unit: "mg-C g⁻¹ soil", precision: 2 }
+  DBC: { unit: "mg-C L⁻¹", precision: 2 }
+  BC_SOC: { unit: "‰", precision: 2 }
+  DBC_DOC: { unit: "‰", precision: 2 }
+  DBC_BC: { unit: "", precision: 3 }
+  DBC_SOC: { unit: "‰", precision: 2 }
+  B6CA_B5CA: { unit: "", precision: 2 }
+
+# 文献基础
+literature_basis:
+  BPCA_extraction: [Glaser1998, Brodowski2005]
+  DBC_quantification: [Dittmar2008, Wagner2017]
+  BC_persistence_ratio: [Lehmann2007]
+
+# 候选规则(需 lit proposal + workflow_changelog 升级)
+candidate_rules:
+  use_b3_b4_in_BC_summation:
+    enabled: false
+    description: "把 B3CA、B4CA 也纳入 BC 估算,扩展灵敏度但牺牲特异性"
+    risk: "可能高估 BC,需在 manuscript 中显式声明"
