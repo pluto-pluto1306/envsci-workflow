@@ -192,11 +192,26 @@
 
 ## 绘图规范
 
-所有图表严格遵循 `workflow_knowledge/plot_style.yaml`:
+所有图表严格遵循 `workflow_knowledge/plot_style.yaml`。详细规则见 `references/plot_style_summary.md`。
+
+### 通用
 
 - **配色**: 4 色浅色调色板（浅蓝 `#C0D4E0` → 浅绿 `#C9E0B8` → 浅橙 `#F3D3A5` → 浅紫 `#D8CBDD`）
 - **字体**: 优先 Microsoft YaHei，备选 SimHei/SimSun/Noto Sans CJK SC
 - **字号**: title=14, axis_label=12, tick=10, legend=10
+
+### 堆叠柱状图（v1.5 新增）
+
+出图后 QA 必须逐项核查：
+
+- [ ] **多处理分图**: ≥2 处理且 X 轴≥6 分类时，每处理独立成图（不并排）
+- [ ] **堆叠顺序**: 从底到顶按数值降序（最大单体在底部）
+- [ ] **图例顺序**: 倒序 `handles[::-1]`，从上到下与堆叠视觉一致
+- [ ] **图例位置**: 柱体右侧外部 `bbox_to_anchor=(1.02, 0.5)`，无边框
+- [ ] **Y 轴独立**: 每张图独立 `ymax = data_max × 1.15`，不统一
+- [ ] **Y 轴留白**: `tight_layout(rect=[0, 0, 0.88, 1])` 为图例留空间
+- [ ] **单位**: SOC/SON/TN 柱状图使用 mg/g（% × 10）
+- [ ] **0 基线**: SOC, BC, DOC 等变量 Y 轴必须从 0 起算
 - **尺寸**: 单栏 3.5×3.0 in, 双栏 7.2×4.5 in, PCA/VK 5.0×5.0 in
 - **DPI**: 保存 300
 - **显著性标注**: 优先 compact letter display (CLD)，备选星号法

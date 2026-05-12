@@ -19,6 +19,12 @@ import seaborn as sns
 # 用户指定的 4 色调色板(浅蓝 / 浅绿 / 浅橙 / 浅紫),按 hue 顺序使用
 DEFAULT_PALETTE = ["#C0D4E0", "#C9E0B8", "#F3D3A5", "#D8CBDD"]
 
+# 处理组语义配色: Unburned=蓝, Burned=红
+TREATMENT_COLORS = {
+    "Unburned": "#5B8DB8",
+    "Burned":   "#C5504B",
+}
+
 # 中文字体候选 — Windows 上 Microsoft YaHei / SimHei 一般都有
 CHINESE_FONTS = [
     "Microsoft YaHei", "SimHei", "SimSun", "FangSong", "KaiTi",

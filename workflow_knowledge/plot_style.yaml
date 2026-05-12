@@ -102,6 +102,26 @@ elements:
     edgecolor: "#4A4A4A"
     edgewidth: 0.5
     alpha: 0.9
+  bar_grouped:
+    width: 0.35
+    gap: 0.35
+    capsize: 3
+    errorbar: se
+  bar_stacked:
+    width: 0.65
+    edgecolor: "none"
+    edgewidth: 0
+    alpha: 0.9
+    order: descending
+    split_by_treatment: true
+    y_shared: false
+    y_padding: 1.15
+    y_padding_pct: 1.12
+    legend:
+      position: "outside_right"
+      order: "reverse"
+      frame: false
+      fontsize: 9
   heatmap:
     cmap_diverging: "RdBu_r"
     cmap_sequential: "YlGnBu"
