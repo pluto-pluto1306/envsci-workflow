@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Standardized analysis workflow for soil / sediment / DOM / BC-DBC / microbiome data"
 readme = "README.md"
 requires-python = ">=3.9"
-authors = [{ name = "envsci_workflow" }]
+authors = [{ name = "envsci_workflow contributors" }]
 license = { text = "MIT" }
 keywords = ["environmental science", "soil", "DOM", "FT-ICR", "BC", "DBC"]
 classifiers = [
