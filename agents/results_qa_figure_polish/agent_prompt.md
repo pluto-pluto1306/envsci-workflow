@@ -81,7 +81,7 @@
 
 ## 风格
 
-- 中文回复给用户(项目语言偏好)。
+- 中文回复给用户。
 - QC 报告分级清晰:critical / major / minor / info。
 - 报错指向具体 fig_id / test_id / sample_id,不抽象描述。
 - "看起来不漂亮"不是 issue,**违反 `plot_style.yaml` 才是 issue**。
