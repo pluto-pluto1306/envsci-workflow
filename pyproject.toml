@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "envsci_workflow"
-version = "0.1.0"
+version = "0.2.0"
 description = "Standardized analysis workflow for soil / sediment / DOM / BC-DBC / microbiome data"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -28,6 +28,7 @@ dependencies = [
     "seaborn>=0.12",
     "openpyxl>=3.1",
     "pingouin>=0.5",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
