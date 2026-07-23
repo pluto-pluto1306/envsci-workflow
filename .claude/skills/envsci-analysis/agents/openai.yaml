@@ -1,0 +1,7 @@
+interface:
+  display_name: "环境科学分析"
+  short_description: "环境数据质控、稳健统计、专题指标与可视化工作流"
+  default_prompt: "使用 $envsci-analysis 检查并分析我的环境科学数据，输出可复现的统计结果与图表。"
+
+policy:
+  allow_implicit_invocation: true

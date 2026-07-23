@@ -1,253 +1,136 @@
-# envsci-analysis
+---
+name: envsci-analysis
+description: 环境科学数据标准化分析工作流，覆盖土壤、沉积物、DOM、BC/DBC、FT-ICR MS 数据读取、质量控制、描述统计、样本量分层统计检验、效应量、多重校正、专题指标、多变量分析、可视化与报告导出。Use when Codex needs to inspect or analyze environmental-science tabular data, choose or audit statistical tests, calculate DOM/black-carbon/molecular indices, run the bundled Python pipeline, or QA environmental-science results and figures.
+---
 
-## 元信息
+# EnvSci Analysis
 
-- **name**: envsci-analysis
-- **version**: 1.3.0
-- **description**: 环境科学土壤/沉积物/DOM/BC-DBC/FT-ICR 数据的标准化分析工作流 Skill。覆盖数据读取、质控、描述统计、自动统计检验、专题指标计算、多变量分析与可视化。
-- **language**: zh-CN
-- **domain**: environmental-science, soil-chemistry, dissolved-organic-matter, black-carbon, fticr-ms
+使用 `envsci_workflow` 执行可复现的环境科学分析。本 Skill 的统计知识版本为 v1.5.0，对应 Python 包 0.2.0 和仓库发布版 v1.2.0。
 
-## 适用场景
+## 开始工作
 
-本 Skill 适用于以下研究场景的数据分析：
+1. 先列出输入文件、表名、`SampleID`、分组列、重复/区组/时间结构和用户期望的输出。
+2. 将原始数据目录视为只读，始终把结果写入新的输出目录。
+3. 仅做数据体检时运行 `scripts/quick_qc.py`；需要标准全流程时运行 `scripts/run_full_analysis.py`。
+4. 自定义统计前阅读 `references/statistical_decision_tree_summary.md`；变量释义不明确时阅读 `references/variable_dictionary_summary.md`；出图前阅读 `references/plot_style_summary.md`。
+5. 完成后检查 CSV、图和报告是否存在，并明确报告被阻断的变量、假设违背、敏感性分析及尚未自动化的限制。
 
-1. **土壤/沉积物理化性质分析** — pH、EC、TC、TN、SOC 等基础指标
-2. **溶解性有机质（DOM）光学分析** — SUVA254、FI、HIX、BIX、E2/E3、PARAFAC 组分
-3. **FT-ICR MS 高分辨质谱分析** — 分子式分类、Van Krevelen 图、H/C、O/C、DBE、AImod、NOSC
-4. **黑碳/溶解黑碳（BC/DBC）分析** — BPCA 衍生指标、BC/SOC、DBC/DOC、DBC/BC
-5. **多变量统计** — PCA、PERMANOVA、Random Forest、SHAP
+## 运行环境
 
-## 输入数据规范
+安装版 Skill 通常包含：
 
-### 必备文件
+- Python：`.venv/Scripts/python.exe`
+- 工作流源码：`assets/envsci-workflow/`
+- 快速质控：`scripts/quick_qc.py`
+- 全流程入口：`scripts/run_full_analysis.py`
 
-数据目录 (`data_dir`) 中必须包含以下 CSV/Excel 文件（文件名不区分大小写，支持 `.csv`、`.xlsx`、`.xls`）：
+开发仓库中若不存在 `assets/envsci-workflow/`，脚本会自动回退到仓库根目录。优先使用项目或 Skill 的虚拟环境，不修改系统 Python。
 
-| 表名 | 文件名 | 必备列 | 说明 |
-|------|--------|--------|------|
-| metadata | `metadata.csv` | `SampleID`, `Treatment` | 样本元数据与分组信息 |
-| basic_soil | `basic_soil.csv` | `SampleID`, `pH`, `EC`, `TC`, `TN`, `SOC` | 土壤基础理化性质 |
-| dissolved_pool | `dissolved_pool.csv` | `SampleID`, `DOC`, `TDN` | 溶解性碳氮 |
-| dom_optics | `dom_optics.csv` | `SampleID`, `UV254`, `SUVA254`, `a350`, `E2_E3`, `SR`, `FI`, `HIX`, `BIX` | DOM 光学指标 |
-| parafac_components | `parafac_components.csv` | `SampleID`, `FmaxC1`~`FmaxC4` | PARAFAC 荧光组分 |
-| fticr_formula | `fticr_formula.csv` | `SampleID`, `C`, `H`, `O`, `N`, `S`, `P`, `H_C`, `O_C`, `DBE`, `AImod`, `NOSC` | FT-ICR 分子式 |
-| bpca_black_carbon | `bpca_black_carbon.csv` | `SampleID`, `B3CA`~`B6CA` | BPCA 黑碳 marker |
+快速质控：
 
-### 数据格式要求
-
-1. `SampleID` 为字符串类型，大小写敏感，所有表必须包含同一组 `SampleID`
-2. 缺失值标记统一归一化为 `NaN`：支持 `NA`, `n.d.`, `ND`, `—`, `-`, `null` 等
-3. 分组列 `Treatment` 去空格、统一大小写
-4. 数值精度遵循 `workflow_knowledge/variable_dictionary.yaml` 中的 `precision` 定义
-
-### 可选配置
-
-可通过 `project_config.yaml` 或 `EnvSciPipeline` 参数自定义：
-
-- `group_col`: 主分组列名（默认 `Treatment`）
-- `secondary_group_col`: 次分组列名（用于 two-way ANOVA）
-- `min_replicate`: 最小平行样数量（默认 3）
-- `result_dir`: 结果输出目录（默认 `results`）
-
-## 分析流程
-
-### 阶段 1: 数据读取与质控 (QC)
-
-**步骤**: 调用 `EnvSciPipeline.load_all()` 读取所有支持的表格，然后 `run_qc()`
-
-**质控内容**:
-- `SampleID` 一致性校验（所有表必须含同一组 SampleID）
-- 平行样数量检查（每组 ≥ `min_replicate`）
-- 缺失值统计
-- 异常值标记：按 group × replicate 计算 CV%，超过阈值标为 `replicate_outlier`
-
-**CV 阈值**:
-- 默认: 25%
-- `SUVA254`, `HIX`: 15%
-- `FmaxC1`~`FmaxC4`: 20%
-- `BC`, `DBC`: 25%
-
-**输出**: `results/tables/qc/replicate_qc.csv`
-
-### 阶段 2: 描述统计 + 正态性 + 方差齐性
-
-**步骤**: `EnvSciPipeline.run_descriptive()`
-
-**内容**:
-- 分组描述统计: mean, SD, SE, CV, median, n
-- Shapiro-Wilk 正态性检验（每组 n ≥ 3 才执行）
-- Levene 方差齐性检验（组数 ≥ 2 才执行）
-
-**输出**:
-- `results/tables/01_descriptive_stats.csv`
-- `results/tables/02_normality_levene.csv`
-
-### 阶段 3: 自动统计检验
-
-**步骤**: `EnvSciPipeline.run_group_comparison()`
-
-**自动选择规则**（严格遵循统计决策树）:
-
-| 条件 | 选择的方法 | 事后检验 |
-|------|-----------|---------|
-| 2 组, 正态, 方差齐 | Student t-test | 无 |
-| 2 组, 正态, 方差不齐 | Welch t-test | 无 |
-| 2 组, 非正态 | Mann-Whitney U | 无 |
-| >2 组, 正态, 方差齐 | one-way ANOVA | Tukey HSD |
-| >2 组, 正态, 方差不齐 | Welch ANOVA | Games-Howell |
-| >2 组, 非正态 | Kruskal-Wallis | Dunn |
-
-**小样本特殊处理**（n < 5）:
-- Shapiro-Wilk 结果不可靠，**禁止**仅据此切换参数/非参数路径
-- 优先使用置换检验（Permutation Test）作为稳健性验证
-- 必须报告效应量及其置信区间
-
-**输出**:
-- `results/tables/03_group_comparison.csv`（p 值汇总表）
-- `results/tables/03b_posthoc.csv`（事后检验详细结果）
-- `results/figures/group_comparison/*.png`（箱线图 + 柱状图，带 CLD 字母标注）
-
-### 阶段 4: 双因素方差分析（可选）
-
-**步骤**: `EnvSciPipeline.run_two_way_anova(value_cols, factor_a, factor_b)`
-
-**条件**: metadata 中同时存在主分组和次分组列
-
-**输出**: `results/tables/04_two_way_anova.csv`
-
-### 阶段 5: 线性混合模型（可选）
-
-**步骤**: `EnvSciPipeline.run_lmm(value_col, fixed_effects, random_effect)`
-
-**适用场景**: 重复测量、区组设计、纵向采样
-
-**输出**: `results/tables/05_lmm__{value_col}.csv`
-
-### 阶段 6: 专题指标计算
-
-#### DOM 模块: `run_dom_indices()`
-
-输入: `dom_optics.csv`, `parafac_components.csv`, `dissolved_pool.csv`
-
-输出指标:
-- `SUVA254`, `a350`, `E2_E3`, `SR`, `FI`, `HIX`, `BIX`
-- `FmaxC1`~`FmaxC4`, `SumFmax`
-
-输出: `results/tables/10_dom_indices.csv`
-
-#### FT-ICR MS 模块: `run_fticr_indices()`
-
-输入: `fticr_formula.csv`
-
-计算内容:
-- 分子指标: `H_C`, `O_C`, `DBE`, `AImod`, `NOSC`
-- 化合物分类: lipid, protein, carbohydrate, lignin_CRAM, tannin, condensed_aromatic, unsaturated_HC, other
-- 样本级汇总: CHO/CHON/CHOS/CHONS 各类分子数、相对丰度
-
-可视化: Van Krevelen 图（按 VK_class 着色）
-
-输出:
-- `results/tables/11_fticr_formula_indices.csv`
-- `results/tables/11b_fticr_sample_summary.csv`
-- `results/figures/11_van_krevelen.png`
-
-#### BC/DBC 模块: `run_bc_dbc_indices()`
-
-输入: `bpca_black_carbon.csv`, `basic_soil.csv`, `dissolved_pool.csv`
-
-计算指标:
-- `BC`, `DBC`
-- 比值: `BC_SOC`, `DBC_DOC`, `DBC_BC`, `DBC_SOC`, `B6CA_B5CA`
-
-输出: `results/tables/12_bc_dbc_indices.csv`
-
-### 阶段 7: 多变量分析
-
-**步骤**: `EnvSciPipeline.run_multivariate(target=...)`
-
-**内容**:
-1. **PCA**: 特征矩阵横向合并后做主成分分析，输出 scores、loadings、explained variance
-2. **相关性热图**: Pearson 相关系数矩阵 + p 值矩阵
-3. **PERMANOVA**: Bray-Curtis 或 Euclidean 距离矩阵上的置换多元方差分析
-4. **Random Forest**: 以 `target` 为因变量的回归，输出特征重要性
-5. **SHAP**: 解释 RF 模型的特征贡献
-
-**输出**:
-- `results/tables/20_pca_scores.csv`, `20_pca_loadings.csv`
-- `results/figures/20_pca_biplot.png`
-- `results/tables/21_correlation_r.csv`, `21_correlation_p.csv`
-- `results/figures/21_corr_heatmap.png`
-- `results/tables/22_permanova.csv`
-- `results/tables/23_rf_importance__{target}.csv`, `23_rf_performance__{target}.csv`
-- `results/figures/24_shap__{target}.png`
-
-### 阶段 8: 报告导出
-
-**步骤**: `EnvSciPipeline.export_report()`
-
-输出: `results/reports/envsci_report.md`
-
-包含: 数据表概览、QC 摘要、统计关键结果、多变量分析摘要
-
-## 绘图规范
-
-所有图表严格遵循 `workflow_knowledge/plot_style.yaml`。详细规则见 `references/plot_style_summary.md`。
-
-### 通用
-
-- **配色**: 4 色浅色调色板（浅蓝 `#C0D4E0` → 浅绿 `#C9E0B8` → 浅橙 `#F3D3A5` → 浅紫 `#D8CBDD`）
-- **字体**: 优先 Microsoft YaHei，备选 SimHei/SimSun/Noto Sans CJK SC
-- **字号**: title=14, axis_label=12, tick=10, legend=10
-
-### 堆叠柱状图（v1.5 新增）
-
-出图后 QA 必须逐项核查：
-
-- [ ] **多处理分图**: ≥2 处理且 X 轴≥6 分类时，每处理独立成图（不并排）
-- [ ] **堆叠顺序**: 从底到顶按数值降序（最大单体在底部）
-- [ ] **图例顺序**: 倒序 `handles[::-1]`，从上到下与堆叠视觉一致
-- [ ] **图例位置**: 柱体右侧外部 `bbox_to_anchor=(1.02, 0.5)`，无边框
-- [ ] **Y 轴独立**: 每张图独立 `ymax = data_max × 1.15`，不统一
-- [ ] **Y 轴留白**: `tight_layout(rect=[0, 0, 0.88, 1])` 为图例留空间
-- [ ] **单位**: SOC/SON/TN 柱状图使用 mg/g（% × 10）
-- [ ] **0 基线**: SOC, BC, DOC 等变量 Y 轴必须从 0 起算
-- **尺寸**: 单栏 3.5×3.0 in, 双栏 7.2×4.5 in, PCA/VK 5.0×5.0 in
-- **DPI**: 保存 300
-- **显著性标注**: 优先 compact letter display (CLD)，备选星号法
-- **坐标轴**: 无 top/right spine, y 轴网格线虚线, BC/DBC/DOC 等变量 y 轴必须从 0 起算
-
-## 关键约束
-
-1. **绝不假设默认参数**: 任何未在配置中显式定义的参数，必须询问用户确认
-2. **绝不修改原始数据**: 清洗结果写入 `results/tables/<run_id>/cleaned/`，原始路径只读
-3. **平行样异常不自动剔除**: 只标记为 outlier，由用户/QAgent 决定
-4. **统计假设失败时**: 不静默降级，记录 assumption_violations 并按决策树降级到非参方法
-5. **小样本 (n<5) 禁止仅凭 Shapiro-Wilk 切换路径**: 需结合 Q-Q 图目视 + 领域知识
-
-## 快速调用示例
-
-```python
-from envsci_workflow.pipeline import EnvSciPipeline
-
-# 基础用法
-pipe = EnvSciPipeline(data_dir="examples/example_data", result_dir="results")
-pipe.load_all()
-pipe.run_qc()
-pipe.run_descriptive()
-pipe.run_group_comparison()
-pipe.run_dom_indices()
-pipe.run_fticr_indices()
-pipe.run_bc_dbc_indices()
-pipe.run_multivariate(target="DOC")
-pipe.export_report()
+```powershell
+.\.venv\Scripts\python.exe .\scripts\quick_qc.py `
+  --data "C:\path\to\data" `
+  --out "C:\path\to\results\qc"
 ```
 
-## 项目路径
+标准全流程：
 
-- 源码: `envsci_workflow/`
-- 工作流知识: `workflow_knowledge/`
-- 变量字典: `workflow_knowledge/variable_dictionary.yaml`
-- 统计决策树: `workflow_knowledge/statistical_decision_tree.yaml`
-- 绘图样式: `workflow_knowledge/plot_style.yaml`
-- 历史运行: `runs/`
+```powershell
+.\.venv\Scripts\python.exe .\scripts\run_full_analysis.py `
+  --data "C:\path\to\data" `
+  --out "C:\path\to\results\run_001" `
+  --group "Treatment"
+```
+
+若在仓库中运行，将上述 Python 路径替换为仓库虚拟环境或可用解释器，并保留脚本路径。
+
+## 输入约定
+
+所有表使用同一 `SampleID`。常见文件包括：
+
+- `metadata.csv`：至少含 `SampleID` 和主分组列，默认 `Treatment`
+- `basic_soil.csv`：pH、EC、TC、TN、SOC 等
+- `dissolved_pool.csv`：DOC、TDN 等
+- `dom_optics.csv`、`parafac_components.csv`
+- `fticr_formula.csv`
+- `bpca_black_carbon.csv`
+
+允许 CSV、XLSX 和 XLS。缺失值可以是 `NA`、`ND`、`n.d.`、`-` 或空值，但分析前必须统一为缺失。不要臆测单位、检测限、分组含义或重复测量结构；这些信息不清楚时在结果中标记。
+
+## 标准流程
+
+### 1. 质量控制
+
+- 核对跨表 `SampleID`
+- 统计各组平行样和缺失
+- 标记重复样 CV 异常，不自动删除
+- 标记常数列、零方差组和数据类型错误
+
+### 2. 描述统计
+
+输出 n、均值、标准差、标准误、中位数和 CV。先展示原始点，再解释推断结果。
+
+### 3. 自动组间比较
+
+决策树以最小组样本量分层：
+
+- `min_n < 3`：阻断推断，只保留描述统计
+- `3 <= min_n < 5`：Shapiro-Wilk 仅作诊断；两组以置换检验为主，多组以学生化 Welch 置换为主
+- `5 <= min_n < 10`：正态性诊断需结合 Q-Q 图；非正态路径追加置换敏感性分析
+- `min_n >= 10`：按诊断结果选择 Student/Welch/Mann-Whitney 或 ANOVA/Welch/Kruskal
+
+每个成功比较必须包含效应量和区间：
+
+- 两组均值型比较：Hedges' g
+- Mann-Whitney：rank-biserial r
+- ANOVA/Welch/多组置换：eta squared
+- Kruskal-Wallis：epsilon squared
+
+Dunn 默认使用 Holm 校正；同一来源表内多个变量的 omnibus p 值也使用 Holm 校正。不得把 Welch ANOVA 失败静默改成普通 ANOVA。
+
+### 4. 专题分析
+
+- DOM：SUVA254、a350、E2/E3、SR、FI、HIX、BIX、PARAFAC 组分
+- FT-ICR MS：H/C、O/C、DBE、AImod、NOSC、分子式分类和 Van Krevelen 图
+- BC/DBC：BPCA 派生 BC/DBC 及 BC/SOC、DBC/DOC、DBC/BC 等比值
+- 多变量：PCA、RDA、Mantel、PERMANOVA、Random Forest、SHAP
+
+PERMANOVA 必须同时检查组内离散度（PERMDISP）。当前工作流未自动运行 PERMDISP，因此未补充验证前必须把它写为限制。区组、重复测量和空间分层数据需要受限置换；当前未自动化时不得声称交换性成立。
+
+## 设计边界
+
+`auto_compare` 只用于独立两组或独立单因素多组。以下设计必须走显式模型，不得自动套用独立样本决策树：
+
+- 配对样本
+- 重复测量或纵向数据
+- 区组/嵌套设计
+- 二项、计数、比例或检测限删失数据
+- 空间或时间自相关数据
+
+仓库另提供 `two_way_anova` 和 `linear_mixed_model`，但使用前仍需核对设计和诊断。
+
+## 输出与验收
+
+标准输出位于：
+
+- `results/tables/`
+- `results/figures/`
+- `results/reports/`
+
+验收时至少检查：
+
+- `03_group_comparison*.csv` 是否含 `decision_path`、`p_adj`、效应量及区间
+- 被阻断变量是否仍保留在汇总表
+- post-hoc p 值和 CLD 是否使用同一校正结果
+- 图中是否显示原始点、单位、组样本量和适当误差定义
+- 报告是否区分 primary、sensitivity、exploratory 和 limitation
+
+## 约束
+
+- 不覆盖或清洗回写原始数据。
+- 不自动删除异常值。
+- 不把“不显著”解释为“无效应”。
+- 不只凭 Shapiro-Wilk p 值决定小样本路径。
+- 不混淆技术重复与生物学重复。
+- 不在缺少设计信息时替用户决定转换、协变量、随机效应或置换限制。

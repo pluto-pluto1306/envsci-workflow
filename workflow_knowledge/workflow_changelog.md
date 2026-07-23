@@ -6,8 +6,33 @@
 # 写入 run_manifest.yaml 的 knowledge_version 字段。
 # ============================================================
 
-knowledge_version: v1.4.0
-date: 2026-05-09
+knowledge_version: v1.5.0
+date: 2026-07-24
+
+---
+
+## v1.5.0 (2026-07-24)
+
+### 决策树与实现对齐
+
+- 修复 `statistical_decision_tree.yaml` 中无效的嵌套映射语法。
+- 小样本两组改为置换检验 primary、Mann-Whitney sensitivity。
+- 小样本多组改为学生化 Welch F 置换 primary、Kruskal-Wallis sensitivity。
+- Welch ANOVA 改为仓库内实现，禁止失败后静默降级为普通 ANOVA。
+- 零方差组和任一组 n<3 统一阻断推断并保留审计记录。
+
+### 报告与多重校正
+
+- 所有成功比较新增效应量、置信区间、自由度、决策路径和假设违背字段。
+- Dunn 默认由 Bonferroni 改为 Holm，并保留未校正 p 值。
+- 同一来源表内的 omnibus p 值新增 Holm 校正列 `p_adj`。
+- 增加 PERMDISP、受限置换和超出自动决策范围设计的显式限制。
+
+### Skill 与版本
+
+- Python 包升级至 0.2.0，仓库发布版升级至 v1.2.0。
+- Codex Skill 升级为有效的 frontmatter 结构，并增加 `agents/openai.yaml`。
+- Skill 脚本同时支持安装版 `assets/envsci-workflow` 和仓库开发布局。
 
 ---
 

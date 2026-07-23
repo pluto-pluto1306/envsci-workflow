@@ -11,8 +11,11 @@ import argparse
 import sys
 from pathlib import Path
 
-# 将项目根目录加入路径（若 skill 与项目同目录）
-project_root = Path(__file__).resolve().parents[3]
+# Installed Skill uses assets/envsci-workflow; repository development falls
+# back to the repository root.
+skill_dir = Path(__file__).resolve().parents[1]
+bundled_root = skill_dir / "assets" / "envsci-workflow"
+project_root = bundled_root if bundled_root.exists() else Path(__file__).resolve().parents[4]
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 

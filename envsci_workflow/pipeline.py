@@ -167,10 +167,10 @@ class EnvSciPipeline:
                 except Exception as e:
                     log.warning(f"{c} 分析失败: {e}")
                     continue
-                if res.get("method") is None:
-                    continue
                 res["table"] = name
                 all_results.append(res)
+                if res.get("method") is None:
+                    continue
                 if not res["posthoc"].empty:
                     ph = res["posthoc"].copy()
                     ph.insert(0, "variable", c)

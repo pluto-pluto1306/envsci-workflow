@@ -1,64 +1,247 @@
-"""自动组间比较:t-test / Welch / Mann-Whitney / ANOVA / Welch ANOVA / Kruskal-Wallis / two-way ANOVA。
-v1.4.0 新增:样本量分层处理、置换检验。
-"""
+"""Automatic group comparisons with sample-size-aware statistical decisions."""
+
 from __future__ import annotations
 
-from typing import Iterable, Optional
+from collections.abc import Iterable, Sequence
+from itertools import combinations
 from math import comb
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy import stats as sps
 
 from ..utils import get_logger, stars
+from .effect_size import effect_size_for_test
 from .normality import _shapiro, levene_test
 from .posthoc import (
-    tukey_hsd, games_howell, dunn_test, compact_letter_display,
+    adjust_pvalues,
+    compact_letter_display,
+    dunn_test,
+    games_howell,
+    tukey_hsd,
 )
 
 log = get_logger(__name__)
 
+DECISION_TREE_VERSION = "v1.5.0"
+
 
 def _is_normal(series: pd.Series, alpha: float = 0.05) -> bool:
-    _, p = _shapiro(series)
-    return (not np.isnan(p)) and (p > alpha)
+    clean = pd.to_numeric(series, errors="coerce").dropna()
+    if len(clean) > 5000:
+        _, p_value = sps.normaltest(clean.to_numpy())
+        return bool(np.isfinite(p_value) and p_value > alpha)
+    _, p_value = _shapiro(series)
+    return bool(np.isfinite(p_value) and p_value > alpha)
 
 
 def _sample_size_tier(ns: list[int]) -> tuple[str, int, int]:
-    """根据每组 n 返回 (tier, min_n, max_n)。"""
+    """Return (tier, min_n, max_n) from per-group sample sizes."""
     min_n, max_n = min(ns), max(ns)
     if min_n >= 10:
         return "adequate", min_n, max_n
-    elif min_n >= 5:
+    if min_n >= 5:
         return "moderate", min_n, max_n
-    elif min_n >= 3:
+    if min_n >= 3:
         return "small", min_n, max_n
-    else:
-        return "insufficient", min_n, max_n
+    return "insufficient", min_n, max_n
 
 
 def _build_tier_warnings(
-    tier: str, all_normal: bool, equal_var: bool,
-    min_n: int, max_n: int, any_normal_fail: bool,
+    tier: str,
+    min_n: int,
+    max_n: int,
+    any_normal_fail: bool,
 ) -> list[str]:
-    """根据样本量 tier 和假设检验结果构建警告列表。"""
-    warnings = []
+    warnings: list[str] = []
     if tier == "small":
         warnings.append(
-            "small_n: Shapiro-Wilk unreliable at n<5; "
-            "method choice does not depend on normality test alone"
+            "small_n: normality tests have very low power; the primary method "
+            "does not switch on Shapiro-Wilk alone"
+        )
+        warnings.append(
+            "small_n_ci: confidence intervals are unstable and must be reported "
+            "with the raw observations"
         )
     elif tier == "moderate" and any_normal_fail:
         warnings.append(
-            "moderate_n: Shapiro-Wilk may lack power (n<10); "
-            "normality assumption should be cross-checked with Q-Q plots"
+            "moderate_n: inspect residual and Q-Q diagnostics because "
+            "Shapiro-Wilk may have limited power"
         )
     if max_n / min_n > 2:
         warnings.append(
-            f"unequal_n: max_n/min_n = {max_n/min_n:.1f} > 2; "
-            "variance homogeneity test may be insensitive to small groups"
+            f"unequal_n: max_n/min_n={max_n / min_n:.2f}>2; interpret "
+            "homogeneity tests and unbalanced contrasts cautiously"
         )
     return warnings
+
+
+def _welch_t_df(a: np.ndarray, b: np.ndarray) -> float:
+    v1, v2 = np.var(a, ddof=1), np.var(b, ddof=1)
+    n1, n2 = len(a), len(b)
+    numerator = (v1 / n1 + v2 / n2) ** 2
+    denominator = (v1 / n1) ** 2 / (n1 - 1) + (v2 / n2) ** 2 / (n2 - 1)
+    return float(numerator / denominator) if denominator > 0 else np.nan
+
+
+def welch_anova(groups: Sequence[np.ndarray]) -> dict[str, float]:
+    """Welch's one-way ANOVA without an optional third-party dependency."""
+    clean = [np.asarray(group, dtype=float) for group in groups]
+    clean = [group[np.isfinite(group)] for group in clean]
+    if len(clean) < 2 or any(len(group) < 2 for group in clean):
+        raise ValueError("Welch ANOVA requires at least two groups with n>=2")
+
+    ns = np.asarray([len(group) for group in clean], dtype=float)
+    variances = np.asarray([np.var(group, ddof=1) for group in clean], dtype=float)
+    means = np.asarray([np.mean(group) for group in clean], dtype=float)
+    if np.any(~np.isfinite(variances)) or np.any(variances <= 0):
+        raise ValueError("Welch ANOVA is undefined for a zero-variance group")
+
+    weights = ns / variances
+    weight_sum = np.sum(weights)
+    weighted_mean = np.sum(weights * means) / weight_sum
+    k = len(clean)
+    df_num = float(k - 1)
+    correction_sum = np.sum((1 - weights / weight_sum) ** 2 / (ns - 1))
+    denominator_correction = 1 + 2 * (k - 2) * correction_sum / (k**2 - 1)
+    f_stat = (
+        np.sum(weights * (means - weighted_mean) ** 2)
+        / df_num
+        / denominator_correction
+    )
+    df_den = float((k**2 - 1) / (3 * correction_sum))
+    p_value = float(sps.f.sf(f_stat, df_num, df_den))
+    return {
+        "statistic": float(f_stat),
+        "p": p_value,
+        "df_num": df_num,
+        "df_den": df_den,
+    }
+
+
+def permutation_two_sample(
+    a: np.ndarray,
+    b: np.ndarray,
+    n_permutations: int = 9999,
+    statistic: str = "mean_diff",
+    random_state: int | np.random.Generator | None = 0,
+) -> dict[str, Any]:
+    """Two-sided independent-sample permutation test of the mean difference."""
+    if statistic != "mean_diff":
+        raise ValueError("Only statistic='mean_diff' is supported")
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    a, b = a[np.isfinite(a)], b[np.isfinite(b)]
+    if len(a) == 0 or len(b) == 0:
+        raise ValueError("Both groups must contain finite values")
+
+    observed = float(np.mean(a) - np.mean(b))
+    pooled = np.concatenate([a, b])
+    n_a = len(a)
+    n_total = len(pooled)
+    n_combinations = comb(n_total, n_a)
+    exact = n_combinations <= n_permutations
+
+    if exact:
+        all_indices = set(range(n_total))
+        exceedances = 0
+        for selected in combinations(range(n_total), n_a):
+            selected_set = set(selected)
+            perm_a = pooled[list(selected)]
+            perm_b = pooled[list(all_indices - selected_set)]
+            difference = float(np.mean(perm_a) - np.mean(perm_b))
+            exceedances += abs(difference) >= abs(observed)
+        p_value = exceedances / n_combinations
+        n_used = int(n_combinations)
+    else:
+        rng = np.random.default_rng(random_state)
+        exceedances = 0
+        for _ in range(n_permutations):
+            permuted = rng.permutation(pooled)
+            difference = float(
+                np.mean(permuted[:n_a]) - np.mean(permuted[n_a:])
+            )
+            exceedances += abs(difference) >= abs(observed)
+        p_value = (exceedances + 1) / (n_permutations + 1)
+        n_used = n_permutations
+
+    return {
+        "mean_diff": observed,
+        "statistic": observed,
+        "p": float(p_value),
+        "n_permutations": n_used,
+        "exact": exact,
+        "random_state": random_state if isinstance(random_state, int) else None,
+    }
+
+
+def permutation_welch_anova(
+    groups: Sequence[np.ndarray],
+    n_permutations: int = 9999,
+    random_state: int | np.random.Generator | None = 0,
+) -> dict[str, Any]:
+    """Monte Carlo permutation test using Welch's studentized F statistic."""
+    clean = [np.asarray(group, dtype=float) for group in groups]
+    clean = [group[np.isfinite(group)] for group in clean]
+    observed = welch_anova(clean)
+    pooled = np.concatenate(clean)
+    sizes = [len(group) for group in clean]
+    rng = np.random.default_rng(random_state)
+    exceedances = 0
+    valid = 0
+
+    for _ in range(n_permutations):
+        shuffled = rng.permutation(pooled)
+        permuted_groups: list[np.ndarray] = []
+        start = 0
+        for size in sizes:
+            permuted_groups.append(shuffled[start : start + size])
+            start += size
+        try:
+            permuted = welch_anova(permuted_groups)
+        except ValueError:
+            continue
+        valid += 1
+        exceedances += permuted["statistic"] >= observed["statistic"]
+
+    if valid == 0:
+        raise ValueError("No valid permutations were available")
+    return {
+        **observed,
+        "p": float((exceedances + 1) / (valid + 1)),
+        "n_permutations": valid,
+        "exact": False,
+        "random_state": random_state if isinstance(random_state, int) else None,
+    }
+
+
+def _blocked_result(
+    base_result: dict[str, Any],
+    rationale: str,
+    warning: str,
+    *,
+    violations: list[str],
+) -> dict[str, Any]:
+    return {
+        **base_result,
+        "method": None,
+        "statistic": np.nan,
+        "p": np.nan,
+        "stars": "",
+        "df_num": np.nan,
+        "df_den": np.nan,
+        "all_normal": np.nan,
+        "equal_var": np.nan,
+        "rationale": rationale,
+        "decision_path": rationale,
+        "assumption_violations": violations,
+        "tier_warnings": [warning],
+        "posthoc": pd.DataFrame(),
+        "letters": {},
+        "sensitivity": None,
+        **effect_size_for_test(None, []),
+    }
 
 
 def auto_compare(
@@ -68,159 +251,249 @@ def auto_compare(
     alpha: float = 0.05,
     do_posthoc: bool = True,
     sample_size_stratify: bool = True,
-) -> dict:
-    """自动选择检验方法 (v1.4.0: 增加样本量分层处理)。
+    *,
+    n_permutations: int = 9999,
+    effect_ci_resamples: int = 999,
+    random_state: int | np.random.Generator | None = 0,
+    p_adjust: str = "holm",
+) -> dict[str, Any]:
+    """Select and run a documented group-comparison path.
 
-    - 2 组: 正态+方差齐 -> Student t,正态不齐 -> Welch t,非正态 -> Mann-Whitney U
-    - >2 组: 正态+方差齐 -> one-way ANOVA + Tukey
-              正态+方差不齐 -> Welch ANOVA + Games-Howell
-              非正态 -> Kruskal-Wallis + Dunn
-    - 小样本(n<5): Shapiro-Wilk 不可靠,默认使用非参数方法,
-      同时附加置换检验作为敏感性分析
-    - 样本不足(n<3): 阻断分析
-
-    返回 dict: method、stat、p、posthoc(DataFrame)、letters(dict)、rationale、
-    sample_size_tier、min_n、max_n、tier_warnings、sensitivity。
+    The minimum per-group sample size determines the evidence tier. At n=3-4,
+    permutation tests are primary and Shapiro-Wilk is diagnostic only. Every
+    successful comparison includes an effect size and confidence interval.
     """
-    sub = df[[value_col, group_col]].dropna()
+    sub = df[[value_col, group_col]].copy()
     sub[value_col] = pd.to_numeric(sub[value_col], errors="coerce")
     sub = sub.dropna()
-    groups = [g[value_col].values for _, g in sub.groupby(group_col, dropna=False)]
-    group_names = [str(k) for k, _ in sub.groupby(group_col, dropna=False)]
+    grouped = list(sub.groupby(group_col, dropna=False))
+    groups = [group[value_col].to_numpy(dtype=float) for _, group in grouped]
+    group_names = [str(name) for name, _ in grouped]
     n_groups = len(groups)
 
     if n_groups < 2:
-        return {"method": None, "stat": np.nan, "p": np.nan, "rationale": "n_groups<2"}
+        return _blocked_result(
+            {
+                "variable": value_col,
+                "group_col": group_col,
+                "n_groups": n_groups,
+                "sample_size_tier": "insufficient",
+                "min_n": min((len(group) for group in groups), default=0),
+                "max_n": max((len(group) for group in groups), default=0),
+                "decision_tree_version": DECISION_TREE_VERSION,
+            },
+            "blocked:n_groups<2",
+            "At least two groups are required",
+            violations=["n_groups_lt_2"],
+        )
 
-    # 样本量分层
-    ns = [len(g) for g in groups]
+    ns = [len(group) for group in groups]
     tier, min_n, max_n = _sample_size_tier(ns)
-
-    base_result = {
-        "variable": value_col, "group_col": group_col,
+    base_result: dict[str, Any] = {
+        "variable": value_col,
+        "group_col": group_col,
         "n_groups": n_groups,
-        "sample_size_tier": tier, "min_n": min_n, "max_n": max_n,
+        "sample_size_tier": tier,
+        "min_n": min_n,
+        "max_n": max_n,
+        "decision_tree_version": DECISION_TREE_VERSION,
+        "sample_size_stratify": sample_size_stratify,
     }
-
-    # tier 4: 样本不足,阻断分析
     if tier == "insufficient":
-        return {
-            **base_result,
-            "method": None, "statistic": np.nan, "p": np.nan, "stars": "",
-            "all_normal": np.nan, "equal_var": np.nan,
-            "rationale": "blocked: insufficient_replicates (min_n<3)",
-            "tier_warnings": ["insufficient: min_n<3, group comparison blocked"],
-            "posthoc": pd.DataFrame(), "letters": {},
-            "sensitivity": None,
-        }
+        return _blocked_result(
+            base_result,
+            "blocked:insufficient_replicates",
+            "insufficient: min_n<3; group comparison blocked",
+            violations=["min_n_lt_3"],
+        )
 
-    # 正态性 (各组是否都正态)
-    normals = [_is_normal(pd.Series(g), alpha) for g in groups]
+    constant_groups = [
+        group_names[index]
+        for index, group in enumerate(groups)
+        if np.unique(group).size < 2
+    ]
+    if constant_groups:
+        return _blocked_result(
+            base_result,
+            "blocked:zero_variance_group",
+            "zero_variance: inference blocked for constant group(s): "
+            + ", ".join(constant_groups),
+            violations=["zero_variance_group"],
+        )
+
+    normals = [_is_normal(pd.Series(group), alpha) for group in groups]
     all_normal = all(normals)
-    any_normal_fail = any(not n for n in normals)
-
-    # 方差齐性
+    any_normal_fail = not all_normal
     lev = levene_test(sub, value_col, group_col, alpha=alpha)
-    equal_var = bool(lev["equal_var"]) if not pd.isna(lev["equal_var"]) else False
+    equal_var = bool(lev["equal_var"]) if pd.notna(lev["equal_var"]) else False
+    violations: list[str] = []
+    if tier == "small":
+        violations.append("small_sample")
+    if any_normal_fail:
+        violations.append("non_normal_diagnostic")
+    if not equal_var:
+        violations.append("unequal_variance")
+    if max_n / min_n > 2:
+        violations.append("strongly_unequal_n")
 
-    posthoc, letters, method, stat, p, rationale = pd.DataFrame(), {}, "", np.nan, np.nan, ""
-    sensitivity = None
+    posthoc = pd.DataFrame()
+    letters: dict[str, str] = {}
+    sensitivity: dict[str, Any] | None = None
+    method = ""
+    statistic_value = np.nan
+    p_value = np.nan
+    df_num = np.nan
+    df_den = np.nan
+    rationale = ""
 
     if n_groups == 2:
         a, b = groups
-        if tier == "small":
-            # 小样本: 默认非参数,附加置换检验作为敏感性分析
+        if tier == "small" and sample_size_stratify:
+            perm = permutation_two_sample(
+                a,
+                b,
+                n_permutations=n_permutations,
+                random_state=random_state,
+            )
+            method = "Permutation Test"
+            statistic_value = perm["statistic"]
+            p_value = perm["p"]
+            rationale = "two_groups>small_n>permutation_primary"
+            u_stat, u_p = sps.mannwhitneyu(a, b, alternative="two-sided")
+            sensitivity = {
+                "method": "Mann-Whitney U",
+                "statistic": float(u_stat),
+                "p": float(u_p),
+                "stars": stars(float(u_p)),
+            }
+        elif all_normal and equal_var:
+            statistic_value, p_value = sps.ttest_ind(a, b, equal_var=True)
+            method = "t-test (Student)"
+            df_num = float(len(a) + len(b) - 2)
+            rationale = "two_groups>normal_diagnostic>equal_variance>student_t"
+        elif all_normal:
+            statistic_value, p_value = sps.ttest_ind(a, b, equal_var=False)
+            method = "Welch's t-test"
+            df_num = _welch_t_df(a, b)
+            rationale = "two_groups>normal_diagnostic>unequal_variance>welch_t"
+        else:
+            statistic_value, p_value = sps.mannwhitneyu(
+                a, b, alternative="two-sided"
+            )
             method = "Mann-Whitney U"
-            u, p = sps.mannwhitneyu(a, b, alternative="two-sided")
-            stat = float(u)
-            rationale = "two_groups; small_n; nonparametric_default"
-            try:
-                perm = permutation_two_sample(a, b, n_permutations=9999)
+            rationale = "two_groups>non_normal_diagnostic>mann_whitney"
+            if tier == "moderate":
+                perm = permutation_two_sample(
+                    a,
+                    b,
+                    n_permutations=n_permutations,
+                    random_state=random_state,
+                )
                 sensitivity = {
                     "method": "Permutation Test",
-                    "statistic": perm["mean_diff"],
+                    "statistic": perm["statistic"],
                     "p": perm["p"],
                     "stars": stars(perm["p"]),
                     "n_permutations": perm["n_permutations"],
                     "exact": perm["exact"],
                 }
-            except Exception as e:
-                log.warning(f"置换检验失败: {e}")
-        else:
-            # 标准流程 (adequate + moderate)
-            if all_normal and equal_var:
-                method = "t-test (Student)"
-                t, p = sps.ttest_ind(a, b, equal_var=True)
-                stat = float(t)
-                rationale = "two_groups; normal; equal_var"
-            elif all_normal and not equal_var:
-                method = "Welch's t-test"
-                t, p = sps.ttest_ind(a, b, equal_var=False)
-                stat = float(t)
-                rationale = "two_groups; normal; unequal_var"
-            else:
-                method = "Mann-Whitney U"
-                u, p = sps.mannwhitneyu(a, b, alternative="two-sided")
-                stat = float(u)
-                rationale = "two_groups; non-normal"
     else:
-        if tier == "small":
-            # 小样本多组: 默认 Kruskal-Wallis + Dunn
-            method = "Kruskal-Wallis"
-            h, p = sps.kruskal(*groups)
-            stat = float(h)
-            rationale = "multi_group; small_n; nonparametric_default"
+        if tier == "small" and sample_size_stratify:
+            perm = permutation_welch_anova(
+                groups,
+                n_permutations=n_permutations,
+                random_state=random_state,
+            )
+            method = "Permutation Welch ANOVA"
+            statistic_value = perm["statistic"]
+            p_value = perm["p"]
+            df_num, df_den = perm["df_num"], perm["df_den"]
+            rationale = "multi_group>small_n>studentized_permutation_primary"
+            h_stat, h_p = sps.kruskal(*groups)
+            sensitivity = {
+                "method": "Kruskal-Wallis",
+                "statistic": float(h_stat),
+                "p": float(h_p),
+                "stars": stars(float(h_p)),
+            }
             if do_posthoc:
-                posthoc = dunn_test(sub, value_col, group_col)
+                posthoc = dunn_test(
+                    sub, value_col, group_col, p_adjust=p_adjust
+                )
+        elif all_normal and equal_var:
+            statistic_value, p_value = sps.f_oneway(*groups)
+            method = "one-way ANOVA"
+            df_num = float(n_groups - 1)
+            df_den = float(sum(ns) - n_groups)
+            rationale = "multi_group>normal_diagnostic>equal_variance>anova"
+            if do_posthoc:
+                posthoc = tukey_hsd(sub, value_col, group_col)
+        elif all_normal:
+            welch = welch_anova(groups)
+            method = "Welch ANOVA"
+            statistic_value = welch["statistic"]
+            p_value = welch["p"]
+            df_num, df_den = welch["df_num"], welch["df_den"]
+            rationale = "multi_group>normal_diagnostic>unequal_variance>welch_anova"
+            if do_posthoc:
+                posthoc = games_howell(sub, value_col, group_col)
         else:
-            # 标准流程
-            if all_normal and equal_var:
-                method = "one-way ANOVA"
-                f, p = sps.f_oneway(*groups)
-                stat = float(f)
-                rationale = "multi_group; normal; equal_var"
-                if do_posthoc:
-                    posthoc = tukey_hsd(sub, value_col, group_col)
-            elif all_normal and not equal_var:
-                method = "Welch ANOVA"
-                try:
-                    import pingouin as pg
-                    anova = pg.welch_anova(data=sub, dv=value_col, between=group_col)
-                    f = float(anova["F"].iloc[0])
-                    # 兼容 pingouin <0.6 ('p-unc') 与 >=0.6 ('p_unc')
-                    pcol = "p-unc" if "p-unc" in anova.columns else "p_unc"
-                    p = float(anova[pcol].iloc[0])
-                    stat = f
-                except Exception as e:
-                    log.warning(f"Welch ANOVA 失败,降级为 ANOVA: {e}")
-                    f, p = sps.f_oneway(*groups)
-                    stat = float(f)
-                rationale = "multi_group; normal; unequal_var"
-                if do_posthoc:
-                    posthoc = games_howell(sub, value_col, group_col)
-            else:
-                method = "Kruskal-Wallis"
-                h, p = sps.kruskal(*groups)
-                stat = float(h)
-                rationale = "multi_group; non-normal"
-                if do_posthoc:
-                    posthoc = dunn_test(sub, value_col, group_col)
+            statistic_value, p_value = sps.kruskal(*groups)
+            method = "Kruskal-Wallis"
+            df_num = float(n_groups - 1)
+            rationale = "multi_group>non_normal_diagnostic>kruskal_wallis"
+            if do_posthoc:
+                posthoc = dunn_test(
+                    sub, value_col, group_col, p_adjust=p_adjust
+                )
+            if tier == "moderate":
+                perm = permutation_welch_anova(
+                    groups,
+                    n_permutations=n_permutations,
+                    random_state=random_state,
+                )
+                sensitivity = {
+                    "method": "Permutation Welch ANOVA",
+                    "statistic": perm["statistic"],
+                    "p": perm["p"],
+                    "stars": stars(perm["p"]),
+                    "n_permutations": perm["n_permutations"],
+                }
 
         if do_posthoc and not posthoc.empty:
             letters = compact_letter_display(posthoc, group_names, alpha=alpha)
 
-    tier_warnings = _build_tier_warnings(
-        tier, all_normal, equal_var, min_n, max_n, any_normal_fail
+    statistic_value = float(statistic_value)
+    p_value = float(p_value)
+    effect = effect_size_for_test(
+        method,
+        groups,
+        statistic=statistic_value,
+        n_resamples=effect_ci_resamples,
+        random_state=random_state if isinstance(random_state, int) else None,
     )
-
+    tier_warnings = _build_tier_warnings(
+        tier, min_n, max_n, any_normal_fail
+    )
     return {
         **base_result,
-        "method": method, "statistic": stat, "p": p, "stars": stars(p),
-        "all_normal": all_normal, "equal_var": equal_var,
+        "method": method,
+        "statistic": statistic_value,
+        "p": p_value,
+        "stars": stars(p_value),
+        "df_num": df_num,
+        "df_den": df_den,
+        "all_normal": all_normal,
+        "equal_var": equal_var,
+        "levene_p": lev.get("p"),
         "rationale": rationale,
+        "decision_path": rationale,
+        "assumption_violations": violations,
         "tier_warnings": tier_warnings,
-        "posthoc": posthoc, "letters": letters,
+        "posthoc": posthoc,
+        "letters": letters,
         "sensitivity": sensitivity,
+        **effect,
     }
 
 
@@ -231,14 +504,14 @@ def two_way_anova(
     factor_b: str,
     interaction: bool = True,
 ) -> pd.DataFrame:
-    """双因素 ANOVA(II 型方差分解,使用 statsmodels)。"""
+    """Two-factor type-II ANOVA using statsmodels."""
     import statsmodels.api as sm
     from statsmodels.formula.api import ols
-    sub = df[[value_col, factor_a, factor_b]].dropna()
+
+    sub = df[[value_col, factor_a, factor_b]].dropna().copy()
     sub[value_col] = pd.to_numeric(sub[value_col], errors="coerce")
     sub = sub.dropna()
-    formula = f"Q('{value_col}') ~ C(Q('{factor_a}'))"
-    formula += f" + C(Q('{factor_b}'))"
+    formula = f"Q('{value_col}') ~ C(Q('{factor_a}')) + C(Q('{factor_b}'))"
     if interaction:
         formula += f" + C(Q('{factor_a}')):C(Q('{factor_b}'))"
     model = ols(formula, data=sub).fit()
@@ -252,104 +525,75 @@ def two_way_anova(
     return table
 
 
-def permutation_two_sample(
-    a: np.ndarray,
-    b: np.ndarray,
-    n_permutations: int = 9999,
-    statistic: str = "mean_diff",
-    random_state: int | np.random.Generator | None = None,
-) -> dict:
-    """两组独立样本的置换检验 (Permutation Test)。
+def summary_pvalue_table(
+    results: Iterable[dict[str, Any]],
+    *,
+    p_adjust: str = "holm",
+) -> pd.DataFrame:
+    """Combine comparisons and control multiplicity within each source table."""
+    rows: list[dict[str, Any]] = []
+    for result in results:
+        sensitivity = result.get("sensitivity") or {}
+        rows.append(
+            {
+                "table": result.get("table"),
+                "variable": result.get("variable"),
+                "group_col": result.get("group_col"),
+                "method": result.get("method"),
+                "n_groups": result.get("n_groups"),
+                "sample_size_tier": result.get("sample_size_tier"),
+                "min_n": result.get("min_n"),
+                "max_n": result.get("max_n"),
+                "statistic": result.get("statistic"),
+                "df_num": result.get("df_num"),
+                "df_den": result.get("df_den"),
+                "p": result.get("p"),
+                "stars": result.get("stars"),
+                "effect_size_name": result.get("effect_size_name"),
+                "effect_size": result.get("effect_size"),
+                "effect_ci_low": result.get("effect_ci_low"),
+                "effect_ci_high": result.get("effect_ci_high"),
+                "effect_ci_method": result.get("effect_ci_method"),
+                "all_normal": result.get("all_normal"),
+                "equal_var": result.get("equal_var"),
+                "levene_p": result.get("levene_p"),
+                "decision_tree_version": result.get("decision_tree_version"),
+                "decision_path": result.get("decision_path"),
+                "assumption_violations": ";".join(
+                    result.get("assumption_violations") or []
+                ),
+                "tier_warnings": ";".join(result.get("tier_warnings") or []),
+                "sensitivity_method": sensitivity.get("method"),
+                "sensitivity_p": sensitivity.get("p"),
+                "letters": ";".join(
+                    f"{key}={value}"
+                    for key, value in (result.get("letters") or {}).items()
+                ),
+            }
+        )
 
-    当 total N <= 20 时优先使用完全置换(exact permutation),
-    否则使用蒙特卡洛近似。零假设为两组来自同一分布。
-
-    Parameters
-    ----------
-    a, b : array-like
-        两组观测值。
-    n_permutations : int
-        蒙特卡洛近似时的置换次数。完全置换时此参数被忽略。
-    statistic : str
-        检验统计量,当前仅支持 "mean_diff"(均值差)。
-    random_state : int or Generator, optional
-        随机种子,仅影响蒙特卡洛近似。
-
-    Returns
-    -------
-    dict
-        mean_diff: 观测到的均值差
-        p: 双尾置换 p 值
-        n_permutations: 实际使用的置换次数(完全置换时为组合数)
-        exact: 是否使用了完全置换
-    """
-    a = np.asarray(a, dtype=float)
-    b = np.asarray(b, dtype=float)
-    a = a[np.isfinite(a)]
-    b = b[np.isfinite(b)]
-
-    if len(a) == 0 or len(b) == 0:
-        raise ValueError("a 和 b 必须均包含至少一个有限值")
-
-    obs_diff = float(np.mean(a) - np.mean(b))
-    pooled = np.concatenate([a, b])
-    n_a, n_b = len(a), len(b)
-    n_total = n_a + n_b
-
-    n_combinations = comb(n_total, n_a)
-    exact = n_combinations <= n_permutations
-
-    if exact:
-        # 完全置换: 枚举所有 C(n_total, n_a) 种分组方式
-        count = 0
-        from itertools import combinations
-        indices = set(range(n_total))
-        for combo in combinations(range(n_total), n_a):
-            perm_a = pooled[list(combo)]
-            perm_b = pooled[list(indices - set(combo))]
-            perm_diff = np.mean(perm_a) - np.mean(perm_b)
-            if abs(perm_diff) >= abs(obs_diff):
-                count += 1
-        p = count / n_combinations
-        n_perm_used = int(n_combinations)
-    else:
-        # 蒙特卡洛近似
-        rng = np.random.default_rng(random_state)
-        count = 0
-        for _ in range(n_permutations):
-            perm = rng.permutation(pooled)
-            perm_a = perm[:n_a]
-            perm_b = perm[n_a:]
-            perm_diff = np.mean(perm_a) - np.mean(perm_b)
-            if abs(perm_diff) >= abs(obs_diff):
-                count += 1
-        p = count / n_permutations
-        n_perm_used = n_permutations
-
-    return {
-        "mean_diff": obs_diff,
-        "p": float(p),
-        "n_permutations": n_perm_used,
-        "exact": exact,
-    }
-
-
-def summary_pvalue_table(results: Iterable[dict]) -> pd.DataFrame:
-    """把若干个 auto_compare 的结果整合成一张 p 值汇总表。"""
-    rows = []
-    for r in results:
-        if r.get("method") is None:
+    summary = pd.DataFrame(rows)
+    if summary.empty:
+        return summary
+    summary["p_adj"] = np.nan
+    summary["multiplicity_family"] = None
+    family_cols = ["table"] if "table" in summary and summary["table"].notna().any() else []
+    families = summary.groupby(family_cols, dropna=False) if family_cols else [(None, summary)]
+    for family_name, family in families:
+        valid = pd.to_numeric(family["p"], errors="coerce").notna()
+        if not valid.any():
             continue
-        rows.append({
-            "variable": r.get("variable"),
-            "group_col": r.get("group_col"),
-            "method": r["method"],
-            "n_groups": r.get("n_groups"),
-            "statistic": r.get("statistic"),
-            "p": r.get("p"),
-            "stars": r.get("stars"),
-            "all_normal": r.get("all_normal"),
-            "equal_var": r.get("equal_var"),
-            "letters": ";".join(f"{k}={v}" for k, v in (r.get("letters") or {}).items()),
-        })
-    return pd.DataFrame(rows)
+        adjusted = adjust_pvalues(
+            family.loc[valid, "p"].to_numpy(dtype=float), method=p_adjust
+        )
+        summary.loc[family.index[valid], "p_adj"] = adjusted
+        family_label = family_name[0] if isinstance(family_name, tuple) else family_name
+        summary.loc[family.index, "multiplicity_family"] = (
+            str(family_label) if family_cols else "all_comparisons"
+        )
+    summary["p_adjust"] = p_adjust
+    summary["stars_adj"] = summary["p_adj"].apply(
+        lambda value: stars(value) if pd.notna(value) else ""
+    )
+    summary["reject_adj"] = summary["p_adj"] < 0.05
+    return summary

@@ -1,380 +1,252 @@
-# statistical_decision_tree.yaml — 统计方法自动选择决策树
-# ============================================================
-# 与 envsci_workflow.stats.auto_compare 实现保持一致(实现是真理)。
-# 当本规则与 auto_compare 行为不一致时,优先**修正实现**或在 changelog
-# 升级版本号后修改本文件。
-#
-# QA Agent 用本文件回放 DA 的决策路径;不一致即 critical issue。
-# Reporting Agent 用本文件展开 Methods 段的检验逻辑。
-# ============================================================
+# Statistical decision tree for envsci_workflow.stats.auto_compare.
+# If this file and the implementation differ, the mismatch is a release blocker.
 
-decision_tree_version: v1.4.0
+decision_tree_version: v1.5.0
+python_package_version: 0.2.0
 align_with: envsci_workflow.stats.comparison.auto_compare
-align_with_two_way: envsci_workflow.stats.comparison.two_way_anova
-align_with_lmm: envsci_workflow.stats.mixed_model.linear_mixed_model
 
-# 全局参数(可被 project_config.stats_preferences 覆盖)
 defaults:
   alpha: 0.05
-  multiple_comparison: holm        # holm | bh | bonferroni
-  parametric_default: auto         # auto = 跟随正态/方差齐性
-  small_n_warn_threshold: 3        # 每组 n<3 时跳过 Shapiro,警告 low_power
+  random_state: 0
+  permutations: 9999
+  effect_ci_resamples: 999
+  within_table_p_adjust: holm
   posthoc_required_for_multi_group: true
-  effect_size_required: true       # ES&T 等需 η²p / Cohen's d / r
+  effect_size_required: true
+  effect_size_ci_required: true
 
-  # 平行数量(样本量)分层阈值 — 与 sample_size_stratification 章节联动
-  sample_size_tiers:
-    adequate:     {min_n: 10, label: "充足样本"}
-    moderate:     {min_n: 5,  label: "中等样本"}
-    small:        {min_n: 3,  label: "小样本"}
-    insufficient: {min_n: 0,  label: "样本不足"}
+sample_size_tiers:
+  adequate:
+    condition: "min(group_n) >= 10"
+    normality_role: diagnostic
+  moderate:
+    condition: "5 <= min(group_n) < 10"
+    normality_role: diagnostic_with_low_power_warning
+  small:
+    condition: "3 <= min(group_n) < 5"
+    normality_role: diagnostic_only_never_the_sole_switch
+  insufficient:
+    condition: "min(group_n) < 3"
+    action: block_inference
 
-# 决策路径(供 analysis_summary.json.tests[].decision_path 引用)
-# 路径形式:<path_id>: <method>; 描述 + 何时进入
-paths:
+preflight_blocks:
+  fewer_than_two_groups:
+    action: block
+    result_code: "blocked:n_groups<2"
+  insufficient_replicates:
+    action: block
+    result_code: "blocked:insufficient_replicates"
+  zero_variance_group:
+    action: block
+    result_code: "blocked:zero_variance_group"
+    reason: "The implemented inferential statistics are undefined for a constant group."
 
-  # ---------- 单因子,2 组 ----------
-  one_way__two_groups__normal__equal_var__t_test:
-    method: t-test (Student)
-    posthoc: none                          # 仅 2 组无需 posthoc
+decision_paths:
+  two_groups_small:
     enter_when:
       n_groups: 2
-      design: one_way
-      shapiro: pass_all_groups
-      levene: pass
-    statistic: t
-    df_reporting: "df = n1 + n2 - 2"
-    effect_size: cohens_d
-    align_with_function: scipy.stats.ttest_ind(equal_var=True)
+      sample_size_tier: small
+    primary:
+      method: Permutation Test
+      statistic: group1_mean_minus_group2_mean
+      implementation: envsci_workflow.stats.comparison.permutation_two_sample
+      exact_when: "choose(total_n, n_group1) <= permutations"
+      monte_carlo_p: "(exceedances + 1) / (valid_permutations + 1)"
+    sensitivity:
+      method: Mann-Whitney U
+    effect_size:
+      name: hedges_g
+      direction: group1_minus_group2
+      ci: normal_approximation
 
-  one_way__two_groups__normal__unequal_var__welch_t:
-    method: Welch's t-test
-    posthoc: none
+  two_groups_normal_equal_variance:
     enter_when:
       n_groups: 2
-      design: one_way
-      shapiro: pass_all_groups
-      levene: fail
-    statistic: t
-    df_reporting: "Welch–Satterthwaite df"
-    effect_size: cohens_d
-    align_with_function: scipy.stats.ttest_ind(equal_var=False)
+      sample_size_tier: [moderate, adequate]
+      shapiro_diagnostic: pass_all_groups
+      brown_forsythe: pass
+    primary:
+      method: t-test (Student)
+      implementation: scipy.stats.ttest_ind(equal_var=True)
+    effect_size:
+      name: hedges_g
+      direction: group1_minus_group2
+      ci: normal_approximation
 
-  one_way__two_groups__nonnormal__mwu:
-    method: Mann–Whitney U
-    posthoc: none
+  two_groups_normal_unequal_variance:
     enter_when:
       n_groups: 2
-      design: one_way
-      shapiro: fail_any_group
-    statistic: U
-    effect_size: rank_biserial_r
-    align_with_function: scipy.stats.mannwhitneyu(alternative="two-sided")
+      sample_size_tier: [moderate, adequate]
+      shapiro_diagnostic: pass_all_groups
+      brown_forsythe: fail
+    primary:
+      method: Welch's t-test
+      implementation: scipy.stats.ttest_ind(equal_var=False)
+      df: Welch-Satterthwaite
+    effect_size:
+      name: hedges_g
+      direction: group1_minus_group2
+      ci: normal_approximation
 
-  # 小样本(n=3~4)或中等样本(n=5~9)且正态性不确定时的稳健路径
-  one_way__two_groups__small_n__permutation_test:
-    method: Permutation Test (two-sided)
-    posthoc: none
+  two_groups_non_normal:
     enter_when:
       n_groups: 2
-      design: one_way
-      sample_size_tier: [small, moderate]
-      shapiro: uncertain_or_suspected_violation
-    statistic: mean_difference
-    effect_size: cohens_d
-    align_with_function: envsci_workflow.stats.comparison.permutation_two_sample
-    required_permutations: 9999
-    notes: |
-      当 n<10 且正态性判断不可靠时,置换检验提供不依赖分布假设的精确 p 值。
-      若 total N ≤ 20,可计算完全置换(exact permutation);否则用蒙特卡洛近似。
-      本路径作为 t-test/Mann-Whitney U 的稳健性验证(sensitivity analysis),
-      非默认路径;DA Agent 需在 analysis_summary.json 中标注 "sensitivity: true"。
+      sample_size_tier: [moderate, adequate]
+      shapiro_diagnostic: fail_any_group
+    primary:
+      method: Mann-Whitney U
+      implementation: scipy.stats.mannwhitneyu
+    moderate_n_sensitivity:
+      method: Permutation Test
+    effect_size:
+      name: rank_biserial_r
+      direction: group1_greater_than_group2
+      ci: percentile_bootstrap
 
-  # ---------- 单因子,>2 组 ----------
-  one_way__multi_groups__normal__equal_var__one_way_anova:
-    method: one-way ANOVA
-    posthoc: tukey_hsd
+  multi_groups_small:
     enter_when:
       n_groups: ">2"
-      design: one_way
-      shapiro: pass_all_groups
-      levene: pass
-    statistic: F
-    df_reporting: "F(df_num, df_den)"
-    effect_size: eta_squared_partial
-    align_with_function: scipy.stats.f_oneway + envsci_workflow.stats.posthoc.tukey_hsd
-    cld: required
+      sample_size_tier: small
+    primary:
+      method: Permutation Welch ANOVA
+      statistic: welch_studentized_f
+      implementation: envsci_workflow.stats.comparison.permutation_welch_anova
+      permutations: 9999
+      monte_carlo_p: "(exceedances + 1) / (valid_permutations + 1)"
+    sensitivity:
+      method: Kruskal-Wallis
+    posthoc:
+      method: Dunn
+      p_adjust: holm
+      interpretation: exploratory_due_to_small_n
+    effect_size:
+      name: eta_squared
+      ci: percentile_bootstrap
 
-  one_way__multi_groups__normal__unequal_var__welch_anova:
-    method: Welch ANOVA
-    posthoc: games_howell
+  multi_groups_normal_equal_variance:
     enter_when:
       n_groups: ">2"
-      design: one_way
-      shapiro: pass_all_groups
-      levene: fail
-    statistic: F
-    effect_size: eta_squared_partial
-    align_with_function: pingouin.welch_anova + envsci_workflow.stats.posthoc.games_howell
-    cld: required
-    fallback_when_pingouin_unavailable: one_way__multi_groups__normal__equal_var__one_way_anova
+      sample_size_tier: [moderate, adequate]
+      shapiro_diagnostic: pass_all_groups
+      brown_forsythe: pass
+    primary:
+      method: one-way ANOVA
+      implementation: scipy.stats.f_oneway
+    posthoc:
+      method: Tukey HSD
+      p_adjust: tukey_familywise
+    effect_size:
+      name: eta_squared
+      ci: percentile_bootstrap
 
-  one_way__multi_groups__nonnormal__kruskal_dunn:
-    method: Kruskal–Wallis
-    posthoc: dunn
+  multi_groups_normal_unequal_variance:
     enter_when:
       n_groups: ">2"
-      design: one_way
-      shapiro: fail_any_group
-    statistic: H
-    effect_size: epsilon_squared
-    align_with_function: scipy.stats.kruskal + envsci_workflow.stats.posthoc.dunn_test
-    cld: required
+      sample_size_tier: [moderate, adequate]
+      shapiro_diagnostic: pass_all_groups
+      brown_forsythe: fail
+    primary:
+      method: Welch ANOVA
+      implementation: envsci_workflow.stats.comparison.welch_anova
+      fallback: none
+      forbidden_fallback: classic_one_way_anova
+    posthoc:
+      method: Games-Howell
+      implementation: envsci_workflow.stats.posthoc.games_howell
+    effect_size:
+      name: eta_squared
+      ci: percentile_bootstrap
 
-  # 小样本多组比较:Welch ANOVA + Games-Howell 仍保守,增加置换型稳健验证
-  one_way__multi_groups__small_n__welch_anova_with_permutation:
-    method: Welch ANOVA + Monte Carlo Permutation p-value
-    posthoc: games_howell
+  multi_groups_non_normal:
     enter_when:
       n_groups: ">2"
-      design: one_way
-      sample_size_tier: [small, moderate]
-      shapiro: uncertain_or_suspected_violation
-      levene: fail
-    statistic: F
-    effect_size: eta_squared_partial
-    align_with_function: envsci_workflow.stats.comparison.welch_anova_permutation
-    cld: required
-    notes: |
-      当多组比较遇到小样本(n<5)或中等样本(n<10)且方差不齐时,
-      Games-Howell 在小子群下过于保守。
-      本路径先用 Welch ANOVA 获得 F 统计量,再通过置换其组标签获得经验零分布,
-      计算置换 p 值作为稳健性验证。
-      与标准 Welch ANOVA 结果并列报告,标注为 "permutation-validated"。
-      若 total N < 30,置换次数可降至 4999 以平衡精度与计算成本。
+      sample_size_tier: [moderate, adequate]
+      shapiro_diagnostic: fail_any_group
+    primary:
+      method: Kruskal-Wallis
+      implementation: scipy.stats.kruskal
+    moderate_n_sensitivity:
+      method: Permutation Welch ANOVA
+    posthoc:
+      method: Dunn
+      p_adjust: holm
+    effect_size:
+      name: epsilon_squared
+      ci: percentile_bootstrap
 
-  # ---------- 双因子 ----------
-  two_way__factorial__type2_anova:
-    method: two-way ANOVA (Type II SS)
-    posthoc: tukey_hsd_per_factor (or estimated marginal means contrasts)
-    enter_when:
-      design: two_way
-      shapiro: pass_all_groups
-      levene: pass
-    statistic: F
-    effect_size: eta_squared_partial
-    align_with_function: envsci_workflow.stats.comparison.two_way_anova
-    cld: per_factor_required
+assumption_policy:
+  normality:
+    unit: within_group_distribution_diagnostic
+    small_n_shapiro_fail:
+      action: do_not_switch_based_on_shapiro_alone
+      reason: "Shapiro-Wilk has very low power at n<5."
+      required_context:
+        - raw_observations
+        - qq_plot
+        - data_generating_process
+    moderate_n_shapiro_fail:
+      action: use_nonparametric_primary_and_permutation_sensitivity
+      reason: "Shapiro-Wilk remains a low-power diagnostic at n=5-9."
+  variance:
+    test: Brown-Forsythe
+    implementation: scipy.stats.levene(center=median)
+  unequal_n:
+    warning_when: "max(group_n) / min(group_n) > 2"
 
-  two_way__nonnormal_or_unequal_var__warn_and_proceed:
-    method: two-way ANOVA (Type II SS) with caution
-    posthoc: tukey_hsd_per_factor
-    enter_when:
-      design: two_way
-      shapiro: fail_any_group
-      OR_levene: fail
-    fallback_required: true
-    fallback_options:
-      - aligned_rank_transform_anova        # 未在 auto_compare 实装,需文献提案才能启用
-      - log_transform_then_two_way_anova    # 需用户授权
-    notes: |
-      auto_compare 不会自动给 two-way 路径降级;若假设违反,QA Agent 必须标 major issue 并要求
-      Lit Agent / 用户决定是否启用 aligned-rank-transform 或对数变换。本路径登记是为了让 QA 知道
-      这种情形下 DA 仍会跑 two-way ANOVA(行为已知,但需警告)。
+multiple_comparison:
+  posthoc:
+    dunn_default: holm
+    tukey: already_familywise_adjusted
+    games_howell: studentized_range_familywise
+  across_variables:
+    family: source_table
+    method: holm
+    raw_column: p
+    adjusted_column: p_adj
 
-  # ---------- 重复测量 / 区组 / 时间 ----------
-  longitudinal__lmm__random_subject:
-    method: Linear mixed-effects model
-    posthoc: estimated_marginal_means_contrasts
-    enter_when:
-      design: repeated_measures OR longitudinal
-      project_config.experiment.random_var: not_null
-    fixed_effects: from project_config.experiment.factors
-    random_effects: project_config.experiment.random_var
-    align_with_function: envsci_workflow.stats.mixed_model.linear_mixed_model
-    notes: |
-      LMM 需要每个 subject 至少 2 个时间点;低于此 DA 应该 block 并提醒用户。
+required_result_fields:
+  - decision_tree_version
+  - decision_path
+  - sample_size_tier
+  - min_n
+  - max_n
+  - method
+  - statistic
+  - df_num
+  - df_den
+  - p
+  - p_adj
+  - effect_size_name
+  - effect_size
+  - effect_ci_low
+  - effect_ci_high
+  - assumption_violations
+  - tier_warnings
+  - sensitivity_method
+  - sensitivity_p
 
-  blocked_design__lmm_with_block_random:
-    method: Linear mixed-effects model with block as random
-    posthoc: estimated_marginal_means_contrasts
-    enter_when:
-      design: any
-      project_config.experiment.blocking_var: not_null
-    align_with_function: envsci_workflow.stats.mixed_model.linear_mixed_model
+design_scope:
+  supported_by_auto_compare:
+    - independent_two_group
+    - independent_one_way_multi_group
+  separate_functions:
+    two_way_anova: envsci_workflow.stats.comparison.two_way_anova
+    linear_mixed_model: envsci_workflow.stats.mixed_model.linear_mixed_model
+  not_auto_selected:
+    - paired_samples
+    - repeated_measures
+    - generalized_linear_models
+    - censored_or_detection_limit_models
+  action_for_out_of_scope_design: "Require explicit design-specific analysis."
 
-  # ---------- 多变量(非"方法选择",但放这里以便回放) ----------
-  multivariate__pca:
-    method: PCA
-    transformation: Hellinger (for compositional / FT-ICR matrices) | z-score (for mixed scales)
-    align_with_function: envsci_workflow.multivariate.ordination.run_pca
-
-  multivariate__rda:
-    method: RDA
-    transformation: Hellinger
-    align_with_function: envsci_workflow.multivariate.ordination.run_rda
-
-  multivariate__permanova:
-    method: PERMANOVA
-    distance: bray_curtis (for compositional) | euclidean (for scaled continuous)
-    permutations: 999
-    align_with_function: envsci_workflow.multivariate.distance.permanova
-    optional_companion: PERMDISP   # 当前未自动跑,proposal 中可启用
-
-  multivariate__mantel:
-    method: Mantel
-    distance_x: euclidean
-    distance_y: bray_curtis
-    permutations: 999
-    align_with_function: envsci_workflow.multivariate.distance.mantel_test
-
-  ml__random_forest_regression:
-    method: Random Forest regression
-    n_estimators: 500
-    cv_folds: 5
-    align_with_function: envsci_workflow.multivariate.ml.random_forest_regression
-
-  ml__shap_summary:
-    method: SHAP summary
-    align_with_function: envsci_workflow.multivariate.ml.shap_summary
-
-# 按平行数量(样本量)分层处理规则
-# ============================================================
-# 环境科学实验中平行数量常因成本/野外条件而受限,
-# 同一份数据集中不同处理组的 n 也可能不等。
-# 本章节规定:在既有 paths 之外,按每组实际 n 追加约束与推荐,
-# 供 DA Agent 选择方法、QA Agent 回放决策、Reporting Agent 撰写 Methods。
-# ============================================================
-sample_size_stratification:
-
-  tier_1_adequate:
-    label: "充足样本"
-    condition: "每组 n ≥ 10"
-    shapiro_policy: required_and_reliable
-    bootstrap_policy: permitted_nonparametric_bootstrap
-    posthoc_policy: standard
-    effect_size_policy: parametric_or_nonparametric_standard
-    notes: |
-      标准流程。Shapiro-Wilk 检验在此样本量下具有合理效力,
-      可信赖其正态性判断。Bootstrap 百分位区间或 BCa 区间均可使用。
-
-  tier_2_moderate:
-    label: "中等样本"
-    condition: "5 ≤ 每组 n < 10"
-    shapiro_policy: proceed_with_caution
-    bootstrap_policy: permitted_with_bca_only
-    posthoc_policy: standard
-    effect_size_policy: mandatory_with_ci
-    warnings:
-      - "shapiro_low_power: Shapiro-Wilk 检验效力不足,不可仅凭 p 值选择参数/非参数路径"
-      - "bootstrap_coverage: 非参数 Bootstrap 置信区间覆盖率可能偏离名义水平,优先使用 BCa"
-    notes: |
-      正态性检验可能无法检出中等程度的非正态性。
-      决策必须结合:Shapiro-Wilk p 值 + Q-Q 图目视检查 + 先验领域知识
-      (如浓度数据常右偏、光学指标常近似正态)。
-      Bootstrap 必须使用 BCa(bias-corrected accelerated)区间,
-      禁止在此 tier 使用简单百分位 Bootstrap 作为唯一推断依据。
-
-  tier_3_small:
-    label: "小样本"
-    condition: "3 ≤ 每组 n < 5"
-    shapiro_policy: skip_and_warn_unreliable
-    bootstrap_policy: discouraged_use_permutation_or_parametric_bootstrap
-    posthoc_policy: avoid_complex_posthoc
-    effect_size_policy: mandatory_with_bootstrap_t_ci_or_bayesian_ci
-    preferred_nonparametric: permutation_test_exact
-    warnings:
-      - "shapiro_unreliable: n<5 时 Shapiro-Wilk 完全不可靠,禁止作为路径切换依据"
-      - "low_power: 统计检验力极低,不显著 ≠ 无效应"
-      - "bootstrap_limited: 非参数 Bootstrap 重抽样空间极小,区间不稳定"
-    notes: |
-      (1) 禁止行为:不可因 Shapiro-Wilk p<0.05 而自动切换至非参数路径;
-          应基于先验知识、Q-Q 图、数据生成机制(如浓度>0 故常偏态)综合判断。
-      (2) 两组比较:优先使用置换检验(Permutation Test)获得精确 p 值,
-          或采用贝叶斯 t 检验量化不确定性。
-      (3) 多组比较:若方差不齐且 n 不等,Games-Howell 在小样本下同样保守,
-          可改用 Welch ANOVA + 置换型 p 值(如 lmPerm::lmp)作为稳健性验证,
-          但需在报告中明确标注为 exploratory。
-      (4) 效应量必须报告:Cohen's d 及其置信区间优先使用 Bootstrap-t 或参数 Bootstrap;
-          若置信区间极宽,需在 Discussion 中承认估计不确定性大。
-      (5) 空间异质性:若样本存在空间自相关,独立性假设被违反,
-          小样本下标准误估计偏误更严重,建议使用稳健标准误(HC4)或纳入空间随机效应。
-
-  tier_4_insufficient:
-    label: "样本不足"
-    condition: "每组 n < 3"
-    shapiro_policy: blocked
-    bootstrap_policy: blocked
-    action: block_analysis_and_warn_user
-    notes: |
-      每组少于 3 个平行无法进行任何可靠的组间统计比较。
-      DA Agent 必须阻断分析,在 analysis_summary.json 中标记
-      "blocked: insufficient_replicates",并提示用户补充实验或改用描述统计。
-
-  # 不等 n 时的额外约束
-  unequal_n_across_groups:
-    condition: "max(n_i) / min(n_i) > 2"
-    notes: |
-      组间样本量差异过大时,方差齐性检验(Levene)对小子群不敏感,
-      建议同时报告方差比(max(SD²)/min(SD²))作为辅助判断。
-      多组比较优先使用 Welch ANOVA + Games-Howell,而非经典 ANOVA + Tukey HSD。
-
-# 多重比较的统一规则
-multiple_comparison_rules:
-  applies_to: posthoc.p_unadj
-  produces: posthoc.p_adj
-  preferred_method: holm
-  alternatives: [bh, bonferroni]
-  notes: |
-    Tukey HSD 已经是 family-wise 校正的(within Tukey-K),应用 Holm 时只对**额外**的多重比较
-    应用(eg 多个变量、多个组合)。具体落地规则见 envsci_workflow.stats.posthoc 的实现。
-
-# 报告精度(QA + Reporting 共同遵循)
-reporting_precision:
-  p_value:
-    threshold_format:
-      "<0.001": "p<0.001"
-      "<0.05":  "p={:.3f}"
-      ">=0.05": "p={:.3f}"
-    forbidden:
-      - "p=0.000"
-      - "p>0.05"   # 必须给出具体值
-  test_statistic:
-    F: "F({df_num},{df_den})={value:.2f}"
-    t: "t({df})={value:.2f}"
-    H: "χ²={value:.2f}"     # Kruskal–Wallis 报告 H 或 χ²,二选一,本项目用 χ²
-    U: "U={value:.0f}"
-  effect_size:
-    eta_squared_partial: "η²p={value:.2f}"
-    cohens_d: "d={value:.2f}"
-    epsilon_squared: "ε²={value:.2f}"
-    rank_biserial_r: "r={value:.2f}"
-
-# 假设检验失败时的统一行为
-assumption_violation_behavior:
-  shapiro_fail_in_one_group: switch_to_nonparametric_path
-  levene_fail: switch_to_unequal_var_path
-  both_fail: switch_to_nonparametric_path
-  zero_variance_in_group: skip_with_result_skipped_zero_variance
-  group_n_lt_3: skip_shapiro_warn_low_power_proceed_with_chosen_method
-
-  # 小样本(n=3~4)与中等样本(n=5~9)下的特殊规则
-  # 与 sample_size_stratification 联动,优先级高于通用规则
-  small_n_shapiro_fail: do_not_switch_based_on_shapiro_alone
-    reason: "n<5 时 Shapiro-Wilk 检验不可信"
-    required_additional_evidence:
-      - qq_plot_visual_inspection
-      - prior_domain_knowledge
-      - skewness_kurtosis_reference
-    default_action_if_uncertain: use_nonparametric_or_permutation_as_robustness_check
-
-  moderate_n_shapiro_fail: switch_with_caution
-    reason: "5≤n<10 时 Shapiro-Wilk 效力中等偏低"
-    required_additional_evidence:
-      - qq_plot_visual_inspection
-      - prior_domain_knowledge
-    default_action_if_uncertain: report_both_parametric_and_nonparametric_as_sensitivity_analysis
-
-# 决策路径在 analysis_summary.json 中的 ID 形式
-decision_path_id_format: "{root}.{branch}.{leaf}"
-example: stats_decision_tree.one_way.normal_homoscedastic.k_groups_gt_2.one_way_anova
+multivariate_guardrails:
+  permanova:
+    implementation: envsci_workflow.multivariate.distance.permanova
+    required_companion: PERMDISP
+    status: "PERMDISP is not yet automated; report this limitation."
+  restricted_permutations:
+    required_when:
+      - block_design
+      - repeated_measures
+      - spatial_strata
+    status: "Not yet automated; do not claim exchangeability without review."

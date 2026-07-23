@@ -1,81 +1,54 @@
-# 统计决策树精简参考
+# 统计决策树速查（v1.5.0）
 
-## 全局默认参数
+完整规则以 `workflow_knowledge/statistical_decision_tree.yaml` 为准；实现入口为 `envsci_workflow.stats.auto_compare`。
 
-- alpha: 0.05
-- 多重比较: holm (备选: bh, bonferroni)
-- 效应量: 必须报告 (η²p / Cohen's d / r / ε²)
+## 前置阻断
+
+| 情形 | 行为 |
+|---|---|
+| 少于 2 组 | 阻断 |
+| 任一组 n < 3 | 阻断推断，保留描述统计 |
+| 任一组零方差 | 阻断该变量的推断 |
 
 ## 样本量分层
 
-| 层级 | 每组 n | Shapiro-Wilk | 推荐策略 |
-|------|--------|--------------|---------|
-| 充足 | ≥ 10 | 可靠 | 标准流程 |
-| 中等 | 5~9 | 效力偏低 | + Q-Q 图目视 + 先验知识 |
-| 小样本 | 3~4 | 不可靠 | 禁止仅凭 Shapiro 切换；优先置换检验 |
-| 不足 | < 3 | 阻断 | 无法进行组间比较 |
+| 层级 | 最小组 n | 主规则 |
+|---|---:|---|
+| adequate | >= 10 | 使用标准诊断路径 |
+| moderate | 5–9 | 正态性为低效能诊断；非正态路径追加置换敏感性分析 |
+| small | 3–4 | Shapiro 不作为自动开关；置换检验为主 |
+| insufficient | < 3 | 阻断 |
 
-## 路径速查
+## 两组
 
-### 单因子, 2 组
+| 情形 | Primary | Sensitivity | 效应量 |
+|---|---|---|---|
+| small | 两侧均值差置换检验 | Mann-Whitney U | Hedges' g |
+| normal + equal variance | Student t | — | Hedges' g |
+| normal + unequal variance | Welch t | — | Hedges' g |
+| non-normal | Mann-Whitney U | moderate 时追加置换 | rank-biserial r |
 
-| 正态性 | 方差齐性 | 方法 | 效应量 |
-|--------|---------|------|--------|
-| 通过 | 通过 | Student t-test | Cohen's d |
-| 通过 | 不通过 | Welch t-test | Cohen's d |
-| 不通过 | — | Mann-Whitney U | rank-biserial r |
-| 小样本不确定 | — | Permutation Test | Cohen's d |
+## 多组
 
-### 单因子, >2 组
+| 情形 | Primary | Post-hoc | 效应量 |
+|---|---|---|---|
+| small | 学生化 Welch F 置换 | Dunn + Holm（探索性） | eta squared |
+| normal + equal variance | one-way ANOVA | Tukey HSD | eta squared |
+| normal + unequal variance | Welch ANOVA | Games-Howell | eta squared |
+| non-normal | Kruskal-Wallis | Dunn + Holm | epsilon squared |
 
-| 正态性 | 方差齐性 | 方法 | 事后检验 | 效应量 |
-|--------|---------|------|---------|--------|
-| 通过 | 通过 | one-way ANOVA | Tukey HSD | η²p |
-| 通过 | 不通过 | Welch ANOVA | Games-Howell | η²p |
-| 不通过 | — | Kruskal-Wallis | Dunn | ε² |
-| 小样本+方差不齐 | — | Welch ANOVA + 置换 p | Games-Howell | η²p |
+Welch ANOVA 使用仓库内实现；失败时不得静默降级为普通 ANOVA。
 
-### 双因子
+## 多重比较
 
-- 正态+方差齐: two-way ANOVA (Type II SS) + Tukey per factor
-- 假设违反: 警告 + 备选方案（aligned rank transform 或 log transform，需用户授权）
+- Dunn 配对比较默认 Holm。
+- 同一来源表内多个变量的 omnibus p 值默认 Holm。
+- 汇总表同时保留 `p` 和 `p_adj`。
 
-### 重复测量 / 区组
+## 必须输出
 
-- Linear mixed-effects model (LMM)
-- 每个 subject 至少 2 个时间点
-- 随机效应: subject / block
+`decision_tree_version`、`decision_path`、样本量层级、统计量、自由度、原始/校正 p 值、效应量、区间、假设违背、警告及敏感性分析。
 
-### 多变量
+## 设计限制
 
-| 方法 | 变换 | 距离 |
-|------|------|------|
-| PCA | Hellinger (组成型/FT-ICR) 或 z-score | — |
-| PERMANOVA | — | Bray-Curtis (组成型) 或 Euclidean |
-| Mantel | — | Euclidean × Bray-Curtis |
-| Random Forest | — | — |
-
-## 假设检验失败行为
-
-| 情形 | 行为 |
-|------|------|
-| Shapiro 仅一组失败 | 切换至非参数路径 |
-| Levene 失败 | 切换至方差不齐路径 |
-| 两者都失败 | 切换至非参数路径 |
-| 小样本 Shapiro 失败 | **禁止**仅凭此切换；需额外证据 |
-| 某组零方差 | 跳过该变量 |
-| 组 n < 3 | 跳过 Shapiro，警告 low power |
-
-## p 值报告格式
-
-- < 0.001: "p < 0.001"
-- < 0.05: "p = {:.3f}"
-- ≥ 0.05: "p = {:.3f}"
-- 禁止: "p = 0.000", "p > 0.05"
-
-## 统计量格式
-
-- F: "F({df_num},{df_den}) = {value:.2f}"
-- t: "t({df}) = {value:.2f}"
-- χ²: "χ² = {value:.2f}" (Kruskal-Wallis)
-- U: "U = {value:.0f}"
+配对、重复测量、区组、空间/时间相关、GLM 和删失数据不由 `auto_compare` 自动选择。PERMANOVA 需 PERMDISP；受限设计需受限置换。
